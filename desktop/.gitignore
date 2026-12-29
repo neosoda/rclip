@@ -8,3 +8,5 @@ src-tauri/.payload-cache/
 
 public/translator/models/
 public/translator/runtime/
+
+portable-launcher/target/

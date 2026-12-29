@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
-    throw 'NeoClip currently supports Windows x64 builds only.'
+    throw 'RclipGUI currently supports Windows x64 builds only.'
 }
 if ($env:TAURI_ENV_TARGET_TRIPLE -and $env:TAURI_ENV_TARGET_TRIPLE -ne 'x86_64-pc-windows-msvc') {
     throw 'Unsupported build target: use x86_64-pc-windows-msvc.'
@@ -91,7 +91,7 @@ try {
     # The upstream SBOM is for the original binary, not this locally compiled fork.
     Move-Item -LiteralPath (Join-Path $engine 'rclip.cdx.json') -Destination (Join-Path $engine 'upstream-5.1.6.cdx.json') -Force
     Set-Content -LiteralPath (Join-Path $engine 'NEOCLIP-BUILD.txt') -Encoding UTF8 -Value @(
-        'rclip 5.1.6 built from the NeoClip fork with opt-in structured progress.',
+        'rclip 5.1.6 built from the RclipGUI fork with opt-in structured progress.',
         'Dependencies are pinned by the upstream Cargo.lock; the upstream SBOM is supplied for reference only.',
         "Source revision: $(git rev-parse HEAD)",
         "Executable SHA256: $((Get-FileHash -LiteralPath (Join-Path $engine 'rclip.exe') -Algorithm SHA256).Hash)"
@@ -115,7 +115,7 @@ $desktop = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $translation = Join-Path $desktop 'public\translator'
 $runtime = Join-Path $translation 'runtime'
 $transformers = Join-Path $desktop 'node_modules\@huggingface\transformers'
-if (-not (Test-Path -LiteralPath (Join-Path $transformers 'package.json'))) { throw 'Run npm install before building NeoClip.' }
+if (-not (Test-Path -LiteralPath (Join-Path $transformers 'package.json'))) { throw 'Run npm install before building RclipGUI.' }
 $transformersVersion = (Get-Content -LiteralPath (Join-Path $transformers 'package.json') -Raw | ConvertFrom-Json).version
 if ($transformersVersion -ne '3.8.1') { throw "Unexpected Transformers.js version: $transformersVersion" }
 New-Item -ItemType Directory -Force -Path $runtime | Out-Null

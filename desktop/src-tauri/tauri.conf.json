@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "NeoClip",
-  "version": "0.2.3",
+  "productName": "RclipGUI",
+  "version": "0.3.0",
   "identifier": "fr.neosoda.neoclip",
   "build": {
     "beforeDevCommand": "npm run prepare:payload && npm run dev",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "NeoClip — Recherche visuelle locale",
+        "title": "RclipGUI — Recherche visuelle locale",
         "width": 1200,
         "height": 800,
         "minWidth": 760,
@@ -25,30 +25,13 @@
     }
   },
   "bundle": {
-    "active": true,
-    "targets": [
-      "nsis"
-    ],
+    "active": false,
     "icon": [
       "icons/icon.ico",
       "icons/icon.png"
     ],
     "resources": [
       "payload/"
-    ],
-    "windows": {
-      "webviewInstallMode": {
-        "type": "offlineInstaller",
-        "silent": true
-      },
-      "nsis": {
-        "installMode": "currentUser",
-        "languages": [
-          "French",
-          "English"
-        ],
-        "displayLanguageSelector": false
-      }
-    }
+    ]
   }
 }
