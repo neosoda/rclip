@@ -336,6 +336,16 @@ async fn export_results(state: State<'_, EngineState>, paths: Vec<String>, desti
 }
 
 fn main() {
+    // Both editions use the fixed runtime shipped beside the application.
+    // Configure it before Tauri initializes WebView2 or starts any worker thread.
+    #[cfg(windows)]
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(runtime) = executable.parent().map(|dir| dir.join("webview2")) {
+            if runtime.join("msedgewebview2.exe").is_file() {
+                std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", runtime);
+            }
+        }
+    }
     tauri::Builder::default()
         .manage(EngineState::default())
         .plugin(tauri_plugin_dialog::init())

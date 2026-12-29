@@ -2,9 +2,11 @@
 
 Interface Windows 10/11 x64 pour la recherche sémantique locale avec rclip. Licence MIT.
 
-## Utilisation — portable
+## Utilisation — deux éditions
 
-Distribuer uniquement **RclipGUI-0.3.0-x64-portable.exe**. Double-cliquer : aucun assistant d'installation, aucun droit administrateur, aucun service, aucun raccourci ni enregistrement de désinstallation. Le lanceur autonome Rust extrait son archive embarquée au premier lancement dans `%LOCALAPPDATA%\RclipGUI\portable-cache\<hash>`, vérifie son SHA-256 et démarre l'interface. Les lancements suivants réutilisent ce cache. Le pack contient le moteur rclip du fork, ses DLL, les modèles OpenCLIP, le traducteur OPUS-MT et WebView2 Fixed Version x64. Le cache local est nécessaire, car le moteur natif et WebView2 utilisent de vrais fichiers ; ce n'est pas une application sans aucune écriture disque.
+**Portable : RclipGUI-0.3.0-x64-portable.exe**. Double-cliquer : aucun assistant d'installation, aucun droit administrateur, aucun service, aucun raccourci ni enregistrement de désinstallation. Le lanceur autonome Rust extrait son archive embarquée au premier lancement dans `%LOCALAPPDATA%\RclipGUI\portable-cache\<hash>`, vérifie son SHA-256 et démarre l'interface. Les lancements suivants réutilisent ce cache. Le pack contient le moteur rclip du fork, ses DLL, les modèles OpenCLIP, le traducteur OPUS-MT et WebView2 Fixed Version x64. Le cache local est nécessaire, car le moteur natif et WebView2 utilisent de vrais fichiers ; ce n'est pas une application sans aucune écriture disque.
+
+**Installateur : RclipGUI-0.3.0-x64-setup.exe**. Installation NSIS par utilisateur dans `%LOCALAPPDATA%\Programs\RclipGUI`, raccourcis dans le menu Démarrer et désinstallation Windows. Il inclut exactement les mêmes composants ; aucun téléchargement ni élévation de privilèges prévu. Les index et préférences ne sont pas supprimés à la désinstallation.
 
 Les index et préférences restent dans le profil utilisateur historique (identifiant Tauri `fr.neosoda.neoclip` conservé pour compatibilité). Ils ne voyagent donc pas avec l'EXE sur une clé USB. Pour supprimer les binaires extraits, fermer l'application puis supprimer `%LOCALAPPDATA%\RclipGUI\portable-cache`. Ne pas supprimer le dossier historique des index si l'on souhaite les conserver.
 
@@ -14,10 +16,10 @@ Prérequis de compilation uniquement : Node.js 22 récent, Rust stable, Git, CMa
 
 ```powershell
 npm install
-npm run portable
+npm run release:build
 ```
 
-Sortie : `src-tauri/target/release/portable/RclipGUI-0.3.0-x64-portable.exe`. Le script compile Tauri sans installateur, récupère le CAB Microsoft Fixed Version x64 épinglé, contrôle la signature Authenticode de msedgewebview2.exe, compile le lanceur Rust et assemble le pack. Les DLL runtime redistribuables sont incluses. WebView2 Fixed Version doit être actualisé régulièrement par le mainteneur car il ne s'actualise pas automatiquement. Le lanceur applique les ACL Microsoft requises pour le sandbox WebView2 sur Windows 10. Les anciens installateurs NSIS ne sont plus produits. Le nouveau pack n'est pas signé à ce stade ; SmartScreen peut avertir.
+Sortie : `src-tauri/target/release/portable/` : les fichiers `RclipGUI-0.3.0-x64-portable.exe`, `RclipGUI-0.3.0-x64-setup.exe` et `SHA256SUMS.txt`. `npm run portable` et `npm run installer` produisent une seule édition. Pour compiler l’installateur, NSIS doit être disponible (`winget install --id NSIS.NSIS -e`). Le script compile Tauri sans installateur, récupère le CAB Microsoft Fixed Version x64 épinglé, contrôle la signature Authenticode de msedgewebview2.exe, compile le lanceur Rust et assemble le pack. Les DLL runtime redistribuables sont incluses. WebView2 Fixed Version doit être actualisé régulièrement par le mainteneur car il ne s'actualise pas automatiquement. Le lanceur applique les ACL Microsoft requises pour le sandbox WebView2 sur Windows 10. Le setup NSIS utilise le même dossier de préparation que le portable ; les deux éditions sont donc issues du même build avec WebView2 Fixed Version. Le nouveau pack n'est pas signé à ce stade ; SmartScreen peut avertir.
 
 Le premier démarrage nécessite suffisamment d'espace disque dans le profil local pour décompresser tous les composants. Les dépendances de compilation ne sont pas requises sur l'ordinateur final. L'autonomie réelle doit être validée sur une machine Windows x64 propre hors ligne.
 
@@ -52,9 +54,21 @@ Le build Windows nécessite également Git, CMake et NASM (voir `scripts/prepare
 
 ## Recette avant publication
 
-1. Vérifier build frontend, tests Rust et génération du pack portable.
-2. Lancer sur Windows x64 propre, sans rclip dans PATH et sans outils de développement. Désactiver le réseau avant le premier lancement et la première recherche sur un dossier local JPEG/PNG.
+1. Vérifier build frontend, tests Rust et génération des deux EXE et vérification de leurs SHA-256.
+2. Tester les deux éditions sur Windows x64 propre, sans rclip dans PATH et sans outils de développement. Désactiver le réseau avant le premier lancement et la première recherche sur un dossier local JPEG/PNG.
 3. Vérifier l'indexation, la recherche texte et par image, l'annulation, l'export, le redémarrage et la conservation des données après mise à jour.
-4. Tester un chemin avec espaces/accents et un partage réseau ; contrôler que les fichiers légaux sont bien installés.
+4. Tester un chemin avec espaces/accents et un partage réseau ; contrôler que les fichiers légaux sont bien présents. Tester également une mise à jour et la désinstallation du setup sans perte de l’index.
 
 Moteur et icône issus de rclip (Yurij Mikhalevich et contributeurs). Les notices, le SBOM et les sources LibRaw officielles sont fournis avec le moteur. RclipGUI n'est pas une distribution officielle de rclip.
+
+## Préparer la release GitHub
+
+Après validation des deux EXE, depuis `desktop` :
+
+```powershell
+npm run release:build
+# La commande suivante crée uniquement un brouillon de préversion, avec les deux EXE et les sommes SHA-256.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/draft-release.ps1
+```
+
+Le tag dédié `rclipgui-v0.3.0` ne déclenche pas la chaîne de publication amont `v*`. Vérifier le brouillon puis publier manuellement après recette et revue des licences. Nécessite `gh` authentifié et un dépôt local sur `main` synchronisé avec le fork.

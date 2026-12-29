@@ -1,4 +1,5 @@
-# Windows x64 portable pack. No installation or runtime download on the end-user PC.
+# One Windows x64 build for both portable and installed editions.
+param([switch]$WithInstaller,[switch]$InstallerOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Windows x64 build required.' }
@@ -11,6 +12,17 @@ $target = Join-Path $tauri 'target'
 $triple = 'x86_64-pc-windows-msvc'
 $launcherTarget = Join-Path $cache 'launcher-target'
 New-Item -ItemType Directory -Force -Path $cache,$out | Out-Null
+if ($WithInstaller -or $InstallerOnly) {
+    $nsis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+    $nsisExe = if ($nsis) { $nsis.Source } else {
+        @(
+            (Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe'),
+            (Join-Path $env:ProgramFiles 'NSIS\makensis.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe')
+        ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    }
+    if (-not $nsisExe) { throw 'NSIS is needed only to build the installer. Run: winget install --id NSIS.NSIS -e' }
+}
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Force -Recurse }
 New-Item -ItemType Directory -Path $stage | Out-Null
 $version = (Get-Content -LiteralPath (Join-Path $desktop 'package.json') -Raw | ConvertFrom-Json).version
@@ -63,36 +75,58 @@ try {
     Get-ChildItem -LiteralPath (Join-Path $stage 'payload\engine') -File -Filter '*.dll' | Where-Object { $_.Name -match '^(vcruntime|msvcp|concrt|vcomp)' } | Copy-Item -Destination $stage -Force
     Get-ChildItem -LiteralPath $release -File -Filter 'WebView2Loader.dll' | Copy-Item -Destination $stage -Force
     Copy-Item -LiteralPath (Join-Path $desktop '..\LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
-    cargo build --manifest-path (Join-Path $desktop 'portable-launcher\Cargo.toml') --release --target $triple --target-dir $launcherTarget
-    if ($LASTEXITCODE -ne 0) { throw 'Portable launcher build failed.' }
+    if (-not $InstallerOnly) {
+        cargo build --manifest-path (Join-Path $desktop 'portable-launcher\Cargo.toml') --release --target $triple --target-dir $launcherTarget
+        if ($LASTEXITCODE -ne 0) { throw 'Portable launcher build failed.' }
+    }
 } finally { Pop-Location }
 
-$launcher = Join-Path $launcherTarget "$triple\release\rclipgui-launcher.exe"
-$zip = Join-Path $cache 'portable-payload.zip'
-if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-Write-Host 'Compressing portable payload...'
-[System.IO.Compression.ZipFile]::CreateFromDirectory($stage,$zip,[System.IO.Compression.CompressionLevel]::Optimal,$false)
-$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-$hashBytes = [byte[]]@(for ($i=0; $i -lt 64; $i+=2) { [Convert]::ToByte($hash.Substring($i,2),16) })
-$size = [BitConverter]::GetBytes([uint64](Get-Item -LiteralPath $zip).Length)
-$magic = [System.Text.Encoding]::ASCII.GetBytes('RCLIPG01')
-$exe = Join-Path $out "RclipGUI-$version-x64-portable.exe"
-$temp = "$exe.partial"
-if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
-$stream = [System.IO.File]::Open($temp,[System.IO.FileMode]::CreateNew)
-try {
-    foreach ($path in @($launcher,$zip)) {
-        $inputStream = [System.IO.File]::OpenRead($path)
-        try { $inputStream.CopyTo($stream) } finally { $inputStream.Dispose() }
+$portableExe = Join-Path $out "RclipGUI-$version-x64-portable.exe"
+$setupExe = Join-Path $out "RclipGUI-$version-x64-setup.exe"
+if (-not $InstallerOnly) {
+    $launcher = Join-Path $launcherTarget "$triple\release\rclipgui-launcher.exe"
+    $zip = Join-Path $cache 'portable-payload.zip'
+    if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    Write-Host 'Compressing portable payload...'
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($stage,$zip,[System.IO.Compression.CompressionLevel]::Optimal,$false)
+    $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+    $hashBytes = [byte[]]@(for ($i=0; $i -lt 64; $i+=2) { [Convert]::ToByte($hash.Substring($i,2),16) })
+    $size = [BitConverter]::GetBytes([uint64](Get-Item -LiteralPath $zip).Length)
+    $magic = [System.Text.Encoding]::ASCII.GetBytes('RCLIPG01')
+    $exe = Join-Path $out "RclipGUI-$version-x64-portable.exe"
+    $temp = "$exe.partial"
+    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
+    $stream = [System.IO.File]::Open($temp,[System.IO.FileMode]::CreateNew)
+    try {
+        foreach ($path in @($launcher,$zip)) {
+            $inputStream = [System.IO.File]::OpenRead($path)
+            try { $inputStream.CopyTo($stream) } finally { $inputStream.Dispose() }
+        }
+        $stream.Write($size,0,$size.Length)
+        $stream.Write($hashBytes,0,$hashBytes.Length)
+        $stream.Write($magic,0,$magic.Length)
+        $stream.Flush()
+    } finally { $stream.Dispose() }
+    Move-Item -LiteralPath $temp -Destination $exe -Force
+    Write-Host "Portable pack: $exe"
+    Write-Host "SHA-256: $((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)"
+    Remove-Item -LiteralPath $zip -Force
+}
+if ($WithInstaller -or $InstallerOnly) {
+    $setupTemp = "$setupExe.partial.exe"
+    if (Test-Path -LiteralPath $setupTemp) { Remove-Item -LiteralPath $setupTemp -Force }
+    Write-Host 'Building offline NSIS installer from the same payload...'
+    & $nsisExe "/DVERSION=$version" "/DSTAGE=$stage" "/DOUTPUT=$setupTemp" (Join-Path $desktop 'scripts\installer.nsi')
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $setupTemp -PathType Leaf)) { throw 'NSIS installer compilation failed.' }
+    Move-Item -LiteralPath $setupTemp -Destination $setupExe -Force
+    Write-Host "Installer: $setupExe"
+    Write-Host "SHA-256: $((Get-FileHash -LiteralPath $setupExe -Algorithm SHA256).Hash)"
+}
+if ($WithInstaller -and -not $InstallerOnly) {
+    $sums = foreach ($file in @($portableExe,$setupExe)) {
+        "$((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($file))"
     }
-    $stream.Write($size,0,$size.Length)
-    $stream.Write($hashBytes,0,$hashBytes.Length)
-    $stream.Write($magic,0,$magic.Length)
-    $stream.Flush()
-} finally { $stream.Dispose() }
-Move-Item -LiteralPath $temp -Destination $exe -Force
-Write-Host "Portable pack: $exe"
-Write-Host "SHA-256: $((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)"
-Remove-Item -LiteralPath $zip -Force
+    $sums | Set-Content -LiteralPath (Join-Path $out 'SHA256SUMS.txt') -Encoding ASCII
+}
 Remove-Item -LiteralPath $stage -Recurse -Force
