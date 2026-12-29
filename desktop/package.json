@@ -1,12 +1,13 @@
 {
   "name": "neoclip-desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "prepare:payload": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-payload.ps1"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

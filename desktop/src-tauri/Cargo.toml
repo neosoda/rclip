@@ -1,6 +1,6 @@
 [package]
 name = "neoclip-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local semantic photo search desktop client for rclip"
 edition = "2021"
 license = "MIT"

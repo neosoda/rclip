@@ -38,12 +38,67 @@ struct Request {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Match { filepath: String, score: f64 }
 
-fn engine_path(configured: &str) -> Result<PathBuf, String> {
+// The installed resource tree is immutable; rclip keeps its model cache and database
+// in a writable per-user directory. Development uses the same prepared payload.
+fn payload_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    if let Ok(dir) = app.path().resource_dir() {
+        let p = dir.join("payload");
+        if p.join("engine").join("rclip.exe").is_file() { return Some(p); }
+    }
+    #[cfg(debug_assertions)]
+    {
+        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("payload");
+        if p.join("engine").join("rclip.exe").is_file() { return Some(p); }
+    }
+    None
+}
+
+const MODEL_FILES: &[&str] = &[
+    "ViT-B-32-256-datacomp_s34b_b86k/visual.onnx",
+    "ViT-B-32-256-datacomp_s34b_b86k/textual.onnx",
+    "tokenizer/bpe_simple_vocab_16e6.txt.gz",
+    "LICENSE", "OPENAI-CLIP-MIT.txt", "README.md", "THIRD_PARTY_NOTICES.md",
+];
+
+fn prepare_model(app: &tauri::AppHandle, cancel: &AtomicBool) -> Result<Option<PathBuf>, String> {
+    let Some(payload) = payload_dir(app) else { return Ok(None); };
+    let source = payload.join("model");
+    let dest = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("rclip");
+    for relative in MODEL_FILES {
+        if cancel.load(Ordering::Relaxed) { return Err("Opération annulée.".into()); }
+        let from = source.join(relative);
+        let to = dest.join(relative);
+        let len = fs::metadata(&from).map_err(|e| format!("Modèle embarqué incomplet ({relative}) : {e}"))?.len();
+        if fs::metadata(&to).is_ok_and(|m| m.is_file() && m.len() == len) { continue; }
+        fs::create_dir_all(to.parent().ok_or("Chemin de modèle invalide.")?).map_err(|e| e.to_string())?;
+        let _ = app.emit("engine-progress", format!("Préparation locale : {relative}\\n"));
+        let temp = to.with_extension(format!("neoclip-{}.partial", std::process::id()));
+        let copied = (|| -> Result<(), String> {
+            fs::copy(&from, &temp).map_err(|e| e.to_string())?;
+            if cancel.load(Ordering::Relaxed) { return Err("Opération annulée.".into()); }
+            fs::File::options().write(true).open(&temp).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
+            if fs::rename(&temp, &to).is_err() {
+                if fs::metadata(&to).is_ok_and(|m| m.is_file() && m.len() == len) { return Ok(()); }
+                return Err(format!("Impossible d'installer le modèle local : {relative}"));
+            }
+            Ok(())
+        })();
+        let _ = fs::remove_file(&temp);
+        copied?;
+    }
+    Ok(Some(dest))
+}
+
+fn engine_path(app: &tauri::AppHandle, configured: &str) -> Result<PathBuf, String> {
     let name = if cfg!(windows) { "rclip.exe" } else { "rclip" };
     let valid = |p: &Path| p.is_absolute() && p.is_file();
     if !configured.is_empty() {
         let p = PathBuf::from(configured);
         return if valid(&p) { Ok(p) } else { Err("Binaire rclip introuvable.".into()) };
+    }
+    if let Some(payload) = payload_dir(app) {
+        let p = payload.join("engine").join(name);
+        if valid(&p) { return Ok(p); }
     }
     let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(name)));
     if let Some(p) = beside.filter(|p| valid(p)) { return Ok(p); }
@@ -95,8 +150,10 @@ fn execute(app: tauri::AppHandle, state: EngineState, request: Request, cancel: 
     let folder = PathBuf::from(&request.folder);
     if !folder.is_absolute() || !folder.is_dir() { return Err("Sélectionnez un dossier accessible.".into()); }
     let args = arguments(&request)?;
-    let executable = engine_path(&request.executable)?;
+    let executable = engine_path(&app, &request.executable)?;
+    let data_dir = prepare_model(&app, &cancel)?;
     let mut command = Command::new(executable);
+    if let Some(dir) = data_dir { command.env("RCLIP_DATADIR", dir); }
     command.args(args).current_dir(folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
@@ -181,8 +238,8 @@ fn cancel_engine(state: State<'_, EngineState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn locate_engine(executable: String) -> Result<String, String> {
-    engine_path(&executable).map(|p| p.to_string_lossy().into_owned())
+fn locate_engine(app: tauri::AppHandle, executable: String) -> Result<String, String> {
+    engine_path(&app, &executable).map(|p| p.to_string_lossy().into_owned())
 }
 
 fn checked_result(state: &EngineState, path: &str) -> Result<PathBuf, String> {
