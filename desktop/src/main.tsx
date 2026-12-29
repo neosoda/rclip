@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import "./style.css";
-import { parseIndexProgress, cleanTerminal, formatElapsed, type IndexProgress } from "./progress";
+import { cleanTerminal, formatElapsed, type IndexProgress } from "./progress";
 
 type Match = { filepath: string; score: number };
 type Report = { copied: number; skipped: number; errors: string[] };
@@ -62,7 +62,7 @@ function App() {
   const [elapsed, setElapsed] = useState(0);
   const started = useRef(0);
   const terminalTail = useRef("");
-  const stageRef = useRef("");
+  const [lastSignal, setLastSignal] = useState(0);
   const [operation, setOperation] = useState<"running" | "done" | "cancelled" | "failed" | null>(null);
   const [searched, setSearched] = useState(false);
   const [generation, setGeneration] = useState(0);
@@ -81,19 +81,27 @@ function App() {
     const subscriptions = [
       listen<string>("engine-stage", e => {
         if (!running.current) return;
-        stageRef.current = e.payload;
         setStage(e.payload);
-        if (e.payload === "indexing") terminalTail.current = "";
+        setLastSignal(Date.now());
+      }),
+      listen<{stage?: string; scanned?: number; total?: number | null; unchanged?: number; updated?: number; skipped?: number; rate?: number; eta?: number | null}>("engine-native", e => {
+        if (!running.current) return;
+        const p = e.payload;
+        setLastSignal(Date.now());
+        if (p.stage) setStage(p.stage);
+        if (typeof p.scanned === "number") setProgress({
+          scanned: p.scanned, total: p.total ?? undefined,
+          unchanged: p.unchanged, updated: p.updated, skipped: p.skipped,
+          rate: typeof p.rate === "number" ? p.rate.toFixed(1) + " images/s" : undefined,
+          eta: typeof p.eta === "number" ? formatElapsed(p.eta) : undefined
+        });
       }),
       listen<string>("engine-progress", e => {
         if (!running.current) return;
         terminalTail.current = (terminalTail.current + e.payload).slice(-16000);
         const clean = cleanTerminal(terminalTail.current);
         setLog(clean.slice(-8000));
-        if (stageRef.current === "indexing") {
-          const next = parseIndexProgress(clean);
-          if (next) setProgress(old => !old || next.scanned >= old.scanned ? { ...old, ...next, total: next.total ?? old?.total } : old);
-        }
+        setLastSignal(Date.now());
       }),
     ];
     return () => { for (const subscription of subscriptions) void subscription.then(unlisten => unlisten()); };
@@ -141,7 +149,7 @@ function App() {
     if (!prefs.folder) { setError("Sélectionnez d’abord un dossier."); return; }
     if (!indexOnly && !query.trim() && !reference) { setError("Saisissez une description ou une image de référence."); return; }
     running.current = true;
-    started.current = Date.now(); terminalTail.current = ""; stageRef.current = "preparing";
+    started.current = Date.now(); terminalTail.current = ""; setLastSignal(Date.now());
     setBusy(true); setError(""); setLog(""); setPreview(null); setStage("preparing"); setProgress(null); setElapsed(0); setOperation("running");
     setStatus(indexOnly ? "Actualisation de l’index…" : "Recherche en cours…");
     try {
@@ -197,12 +205,14 @@ function App() {
       </section>
       <div className="status" role="status"><div className="status-left">{busy && <span className="spinner"/>}<span>{exporting ? "Export en cours…" : status}</span></div>{busy && <button onClick={() => { void invoke("cancel_engine").catch(e => setError(errorText(e))); setStatus("Annulation en cours…"); }}>Annuler</button>}</div>
       {operation && <section className="index-panel" aria-label="Suivi de l’opération">
-        <div className="index-heading"><strong>{operation === "done" ? "Opération terminée" : operation === "cancelled" ? "Opération annulée" : operation === "failed" ? "Opération interrompue" : stage === "preparing" ? "Préparation du moteur et du modèle" : stage === "searching" ? "Recherche des correspondances" : stage === "index-finished" ? "Indexation terminée" : progress?.total !== undefined && progress.scanned >= progress.total ? "Finalisation de l’index" : "Parcours et indexation des images"}</strong><span>{formatElapsed(elapsed)} écoulé</span></div>
+        <div className="index-heading"><strong>{operation === "done" ? "Opération terminée" : operation === "cancelled" ? "Opération annulée" : operation === "failed" ? "Opération interrompue" : ({preparing:"Préparation du moteur et du modèle","starting-engine":"Démarrage du moteur","opening-folder":"Ouverture du dossier","opening-database":"Ouverture de la base d’index","loading-model-files":"Vérification et préparation des modèles","reading-index":"Lecture de l’index existant","loading-visual-model":"Chargement du modèle visuel",indexing:"Parcours et indexation des images",finalizing:"Enregistrement final de l’index","index-finished":"Indexation terminée",searching:"Recherche des correspondances"} as Record<string,string>)[stage] || "Démarrage…"}</strong><span>{formatElapsed(elapsed)} écoulé</span></div>
         {progress && <><div className="index-count"><span>{progress.scanned.toLocaleString("fr-FR")}{progress.total !== undefined ? " / " + progress.total.toLocaleString("fr-FR") : ""} images parcourues</span>{progress.total !== undefined && progress.total > 0 && <strong>{Math.min(100, Math.floor(progress.scanned / progress.total * 100))} % du parcours</strong>}</div>
           {progress.total !== undefined && progress.total > 0 ? <progress max={progress.total} value={Math.min(progress.scanned, progress.total)} aria-label="Progression du parcours des images"/> : busy && <progress aria-label="Parcours en cours"/>}
+          <div className="index-metrics"><span>Déjà à jour : {progress.unchanged?.toLocaleString("fr-FR") ?? "—"}</span><span>Ajoutées / actualisées : {progress.updated?.toLocaleString("fr-FR") ?? "—"}</span><span>Ignorées : {progress.skipped?.toLocaleString("fr-FR") ?? "—"}</span></div>
           <div className="index-metrics">{progress.rate && <span>Vitesse : {progress.rate}</span>}{busy && stage === "indexing" && progress.eta && progress.scanned < (progress.total ?? Infinity) && <span>Temps restant (parcours) : {progress.eta}</span>}</div></>}
         {!progress && busy && <><progress aria-label="Opération en cours"/><p className="muted">{stage === "indexing" ? "En attente des premiers compteurs du moteur. Le total est calculé par rclip." : "En cours… aucun pourcentage fiable disponible."}</p></>}
         {busy && stage === "indexing" && progress && <p className="muted">Le parcours et les calculs IA se chevauchent. L’index est prêt uniquement après confirmation du moteur.</p>}
+        {busy && lastSignal > 0 && Date.now() - lastSignal > 30000 && <p className="notice">Aucun signal du moteur depuis {formatElapsed(Math.floor((Date.now() - lastSignal) / 1000))}. Le moteur peut attendre un fichier, un accès réseau ou une base verrouillée. Vous pouvez annuler.</p>}
         {log && <details className="logs" open={busy ? true : undefined}><summary>Journal du moteur</summary><pre>{log}</pre></details>}
       </section>}
       {error && <div className="error" role="alert"><div>{error}</div><button className="quiet" onClick={() => setError("")}>Fermer</button></div>}

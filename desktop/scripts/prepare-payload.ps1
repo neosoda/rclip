@@ -49,6 +49,34 @@ $version = & (Join-Path $engine 'rclip.exe') --version
 if ($LASTEXITCODE -ne 0 -or "$version" -notmatch '5\.1\.6') { throw "Unexpected engine version: $version" }
 Get-PinnedFile "$release/LibRaw-0.22.3-source.tar.gz" (Join-Path $engine 'LibRaw-0.22.3-source.tar.gz') 'b0ffce71c665a8cb52f6c20095456da8bd0284893d509d8cddf8133f43cfb03f'
 Get-PinnedFile "$release/rclip-x86_64-pc-windows-msvc.cdx.json" (Join-Path $engine 'rclip.cdx.json') 'e92afd25b15cefa89ada8819598dd396a6511c2ea14a7591043f7ae7ed3a51eb'
+# Compile the fork's engine: native JSON progress on stderr, no PTY.
+# Dependency lockfile and model revision remain identical to upstream 5.1.6.
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { throw 'CMake is required to build the bundled rclip engine (winget install Kitware.CMake).' }
+if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) { throw 'NASM is required to build rclip (winget install NASM.NASM).' }
+Push-Location $repo
+try {
+    git submodule update --init --depth 1 vendor/libraw
+    if ($LASTEXITCODE -ne 0) { throw 'LibRaw submodule initialization failed.' }
+    $target = Join-Path $cache 'engine-target'
+    $savedFlags = $env:RUSTFLAGS
+    try {
+        # Match the upstream Windows release's static C/C++ runtime.
+        $env:RUSTFLAGS = '-C target-feature=+crt-static'
+        cargo build --locked --release --bin rclip --target x86_64-pc-windows-msvc --target-dir $target
+        if ($LASTEXITCODE -ne 0) { throw 'Native rclip compilation failed.' }
+    } finally { $env:RUSTFLAGS = $savedFlags }
+    $built = Join-Path $target 'x86_64-pc-windows-msvc\release\rclip.exe'
+    Copy-Item -LiteralPath $built -Destination (Join-Path $engine 'rclip.exe') -Force
+    # The upstream SBOM is for the original binary, not this locally compiled fork.
+    Move-Item -LiteralPath (Join-Path $engine 'rclip.cdx.json') -Destination (Join-Path $engine 'upstream-5.1.6.cdx.json') -Force
+    Set-Content -LiteralPath (Join-Path $engine 'NEOCLIP-BUILD.txt') -Encoding UTF8 -Value @(
+        'rclip 5.1.6 built from the NeoClip fork with opt-in structured progress.',
+        'Dependencies are pinned by the upstream Cargo.lock; the upstream SBOM is supplied for reference only.',
+        "Source revision: $(git rev-parse HEAD)",
+        "Executable SHA256: $((Get-FileHash -LiteralPath (Join-Path $engine 'rclip.exe') -Algorithm SHA256).Hash)"
+    )
+} finally { Pop-Location }
 $model = Join-Path $payload 'model'
 $files = [ordered]@{
     'ViT-B-32-256-datacomp_s34b_b86k/visual.onnx' = '3f7e6f94e5a34bc7ee8aba84aec0f963f56974ab405fbcd334c8e1c3f832bd2c'

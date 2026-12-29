@@ -4,7 +4,7 @@ Interface Windows 10/11 x64 pour la recherche sémantique locale avec rclip. Lic
 
 ## Utilisation
 
-Le fichier **NeoClip_0.2.0_x64-setup.exe** généré par le build est un installateur NSIS unique pour l'utilisateur courant. Il contient NeoClip, le binaire officiel rclip 5.1.6, les modèles OpenCLIP ONNX texte/image, le tokenizer et leurs notices, ainsi que l'installateur hors ligne WebView2. Aucun Scoop, Node.js, Rust, Python ou téléchargement de modèle requis chez l'utilisateur final. L'installation peut fonctionner sans Internet ; un accès au NAS ou au stockage cloud choisi reste nécessaire pour consulter ces fichiers. Aucun GPU spécifique requis.
+Le fichier **NeoClip_0.2.0_x64-setup.exe** généré par le build est un installateur NSIS unique pour l'utilisateur courant. Il contient NeoClip, le moteur rclip 5.1.6 compilé depuis le fork, les modèles OpenCLIP ONNX texte/image, le tokenizer et leurs notices, ainsi que l'installateur hors ligne WebView2. Aucun Scoop, Node.js, Rust, Python ou téléchargement de modèle requis chez l'utilisateur final. L'installation peut fonctionner sans Internet ; un accès au NAS ou au stockage cloud choisi reste nécessaire pour consulter ces fichiers. Aucun GPU spécifique requis.
 
 Après installation, lancer NeoClip depuis le menu Démarrer, sélectionner le dossier et indexer ou rechercher. Le premier usage prépare une copie locale du modèle dans le profil utilisateur ; l'index et le cache restent dans ce dossier inscriptible, indépendamment du dossier d'installation. Les index d'une installation rclip autonome ne sont pas importés automatiquement.
 
@@ -19,7 +19,7 @@ npm install
 npm run tauri build
 ```
 
-Le hook `prepare:payload` télécharge les versions épinglées du moteur et du modèle et contrôle les SHA-256 officielles du binaire, des modèles et du tokenizer ; les fichiers légaux du modèle proviennent de la révision Hugging Face épinglée. Le dossier généré `src-tauri/payload` n'est pas commité. Les modèles déjà téléchargés et valides sont réutilisés. Tauri ajoute WebView2 offlineInstaller au NSIS.
+Le hook `prepare:payload` télécharge les versions épinglées du moteur et du modèle et contrôle les SHA-256 officielles de l'archive amont, des modèles et du tokenizer ; les fichiers légaux du modèle proviennent de la révision Hugging Face épinglée. Le dossier généré `src-tauri/payload` n'est pas commité. Les modèles déjà téléchargés et valides sont réutilisés. Tauri ajoute WebView2 offlineInstaller au NSIS.
 
 L'installateur se trouve dans `src-tauri/target/release/bundle/nsis/` (ou le dossier cible Cargo configuré). **Distribuer l'installateur**, pas le seul exécutable dans target/release, qui dépend des ressources adjacentes. Le pack est volontairement volumineux en raison des modèles IA et de WebView2. Il n'est pas signé à ce stade ; SmartScreen peut afficher un avertissement. ARM64 non pris en charge par ce build.
 
@@ -34,9 +34,9 @@ Développement : `npm run tauri dev` prépare également le payload. Pour tester
 
 ## Progression de l'indexation
 
-NeoClip lance l'indexation dans une console virtuelle (ConPTY sous Windows) afin que la barre native de rclip reste active, puis lance la recherche JSON avec `--no-indexing`. Le nombre parcouru, total, débit et ETA sont affichés lorsqu'ils sont effectivement émis par le moteur. Le temps écoulé est mesuré localement. Un parcours à 100 % ne signifie pas que les calculs IA ou le commit sont terminés ; seul le succès du processus confirme la fin. Si les compteurs ne sont pas disponibles, l'indicateur reste indéterminé. Windows 10 version 1809 minimum pour ConPTY.
+Le moteur rclip du fork est compilé avec le protocole opt-in `RCLIP_DESKTOP_PROGRESS=1`. Il émet des événements JSON sur stderr, indépendants du terminal, tandis que stdout reste réservé aux résultats JSON. NeoClip affiche les phases, les images parcourues, déjà à jour, actualisées et ignorées, le débit et l'ETA du parcours. Une absence de signal prolongée est signalée ; aucune progression fictive n'est affichée. La fin est confirmée uniquement par le code de sortie. Les index existants du pack restent compatibles.
 
-Tests du parseur : `npm run test:progress` (Node.js 22 récent).
+Le build Windows nécessite également Git, CMake et NASM (voir `scripts/prepare-payload.ps1`). Il compile le moteur du fork depuis le Cargo.lock amont, avec le sous-module LibRaw, et réutilise le cache Cargo. Le SHA-256 du moteur compilé est enregistré dans NEOCLIP-BUILD.txt ; l'archive officielle vérifiée fournit les notices et le SBOM amont de référence, non un SBOM certifiant le nouveau binaire. Les modèles et WebView2 restent inclus. Avant diffusion publique, vérifier les notices et générer un SBOM propre au build.
 
 ## Recette avant publication
 

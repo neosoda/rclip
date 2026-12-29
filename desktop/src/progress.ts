@@ -1,4 +1,4 @@
-export type IndexProgress = { scanned: number; total?: number; rate?: string; eta?: string };
+export type IndexProgress = { scanned: number; total?: number; rate?: string; eta?: string; unchanged?: number; updated?: number; skipped?: number };
 
 // Strip CSI and OSC terminal controls; retain carriage-return progress frames as lines.
 export function cleanTerminal(raw: string): string {

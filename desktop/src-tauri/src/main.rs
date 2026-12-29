@@ -3,7 +3,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet, fs, io::{self, Cursor, Read}, path::{Path, PathBuf},
+    collections::HashSet, fs, io::{self, BufRead, BufReader, Cursor, Read}, path::{Path, PathBuf},
     process::{Command, Stdio}, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     thread, time::Duration,
 };
@@ -145,87 +145,25 @@ fn parse_matches(raw: &[u8]) -> Result<Vec<Match>, String> {
     Ok(matches)
 }
 
-// Indicatif hides its progress bar when stderr is a pipe. Give the official
-// engine a real terminal for index-only; keep JSON search on ordinary pipes.
-fn run_index_terminal(app: &tauri::AppHandle, executable: &Path, folder: &Path, data_dir: Option<&Path>, cancel: &AtomicBool) -> Result<(), String> {
-    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
-    let pair = native_pty_system().openpty(PtySize { rows: 24, cols: 120, pixel_width: 0, pixel_height: 0 })
-        .map_err(|e| format!("Console d'indexation indisponible : {e}"))?;
-    let mut cmd = CommandBuilder::new(executable.as_os_str());
-    cmd.arg("--index-only");
-    cmd.cwd(folder.as_os_str());
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("NO_COLOR", "1");
-    if let Some(dir) = data_dir { cmd.env("RCLIP_DATADIR", dir.as_os_str()); }
-    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-    let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("Impossible de démarrer l'indexation : {e}"))?;
-    drop(pair.slave);
-    let handle = app.clone();
-    let logs = thread::spawn(move || {
-        let mut tail = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            match reader.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    tail.extend_from_slice(&chunk[..n]);
-                    if tail.len() > 16384 { tail.drain(..tail.len() - 16384); }
-                    // PTY writes can split UTF-8 characters. Progress counters are ASCII.
-                    let _ = handle.emit("engine-progress", String::from_utf8_lossy(&chunk[..n]).into_owned());
-                }
-            }
-        }
-        String::from_utf8_lossy(&tail).into_owned()
-    });
-    let status = loop {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            break child.wait();
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) => thread::sleep(Duration::from_millis(100)),
-            Err(e) => { let _ = child.kill(); let _ = child.wait(); break Err(e); }
-        }
-    };
-    drop(child);
-    drop(pair.master);
-    let tail = logs.join().unwrap_or_default();
-    if cancel.load(Ordering::Relaxed) { return Err("Opération annulée.".into()); }
-    let status = status.map_err(|e| e.to_string())?;
-    if !status.success() { return Err(format!("L'indexation a échoué ({status}).\n{tail}")); }
-    Ok(())
-}
-
 fn execute(app: tauri::AppHandle, state: EngineState, request: Request, cancel: Arc<AtomicBool>) -> Result<Vec<Match>, String> {
     let _guard = JobGuard(state.clone());
     let folder = PathBuf::from(&request.folder);
     if !folder.is_absolute() || !folder.is_dir() { return Err("Sélectionnez un dossier accessible.".into()); }
-    let mut request = request;
-    // Validate before doing any potentially expensive indexing.
-    arguments(&request)?;
+    let args = arguments(&request)?;
     let executable = engine_path(&app, &request.executable)?;
     let _ = app.emit("engine-stage", "preparing");
     let data_dir = prepare_model(&app, &cancel)?;
     if cancel.load(Ordering::Relaxed) { return Err("Opération annulée.".into()); }
-    if request.index_only || !request.skip_index {
-        let _ = app.emit("engine-stage", "indexing");
-        run_index_terminal(&app, &executable, &folder, data_dir.as_deref(), &cancel)?;
-        let _ = app.emit("engine-stage", "index-finished");
-        if request.index_only { return Ok(Vec::new()); }
-        request.skip_index = true;
-    }
-    if cancel.load(Ordering::Relaxed) { return Err("Opération annulée.".into()); }
-    let _ = app.emit("engine-stage", "searching");
-    let args = arguments(&request)?;
+    let _ = app.emit("engine-stage", "starting-engine");
     let mut command = Command::new(executable);
+    command.env("RCLIP_DESKTOP_PROGRESS", "1");
     if let Some(dir) = data_dir { command.env("RCLIP_DATADIR", dir); }
     command.args(args).current_dir(folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
     let mut child = command.spawn().map_err(|e| format!("Impossible de démarrer rclip : {e}"))?;
     let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
+    let stderr = child.stderr.take().expect("piped stderr");
     let output = thread::spawn(move || {
         let mut bytes = Vec::new();
         // Drain output but avoid an unbounded allocation if a wrong binary is configured.
@@ -242,12 +180,20 @@ fn execute(app: tauri::AppHandle, state: EngineState, request: Request, cancel: 
     });
     let logs = thread::spawn(move || {
         let mut tail = String::new();
-        let mut chunk = [0u8; 4096];
+        let mut reader = BufReader::new(stderr);
+        let mut line = Vec::new();
         loop {
-            match stderr.read(&mut chunk) {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
                 Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let s = String::from_utf8_lossy(&chunk[..n]);
+                Ok(_) => {
+                    let s = String::from_utf8_lossy(&line);
+                    if let Some(json) = s.strip_prefix("NEOCLIP_PROGRESS ") {
+                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(json.trim()) {
+                            let _ = app.emit("engine-native", value);
+                            continue;
+                        }
+                    }
                     tail.push_str(&s);
                     if tail.len() > 8192 {
                         let mut start = tail.len() - 8192;
@@ -276,6 +222,7 @@ fn execute(app: tauri::AppHandle, state: EngineState, request: Request, cancel: 
     if cancel.load(Ordering::Relaxed) { return Err("Opération annulée.".into()); }
     let status = status.map_err(|e| e.to_string())?;
     if !status.success() { return Err(format!("rclip a échoué ({status}).\n{tail}")); }
+    if request.index_only { return Ok(Vec::new()); }
     let results = parse_matches(&raw)?;
     *state.0.results.lock().map_err(|_| "État interne indisponible.")? = results.iter().map(|m| m.filepath.clone()).collect();
     Ok(results)
