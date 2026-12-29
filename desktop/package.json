@@ -1,0 +1,33 @@
+{
+  "name": "rclipgui-desktop",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "prepare:payload": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-payload.ps1",
+    "test:progress": "node --experimental-strip-types --test tests/progress.test.mjs",
+    "test:relevance": "node --experimental-strip-types --test tests/relevance.test.mjs",
+    "test:translation": "node --experimental-strip-types --test tests/translation.test.mjs",
+    "portable": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-portable.ps1",
+    "installer": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-portable.ps1 -InstallerOnly",
+    "release:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-portable.ps1 -WithInstaller"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/plugin-dialog": "^2.0.0",
+    "@tauri-apps/plugin-clipboard-manager": "^2.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "~5.8.3",
+    "vite": "^6.4.0",
+    "@huggingface/transformers": "3.8.1"
+  }
+}

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+src-tauri/target/
+*.log
+
+src-tauri/payload/
+src-tauri/.payload-cache/
+
+public/translator/models/
+public/translator/runtime/
+
+portable-launcher/target/

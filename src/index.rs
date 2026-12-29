@@ -20,6 +20,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, bounded, select, unbounded};
@@ -30,6 +31,13 @@ use crate::db::{Db, NewImage};
 use crate::imaging::{self, ImageError, preprocess};
 use crate::model::VECTOR_SIZE;
 use crate::walk::{self, FileEntry, PathFilter, WalkIssue};
+
+/// Opt-in machine-readable events; normal CLI output is unchanged.
+pub fn desktop_event(value: serde_json::Value) {
+  if std::env::var_os("RCLIP_DESKTOP_PROGRESS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+    eprintln!("NEOCLIP_PROGRESS {value}");
+  }
+}
 
 const COMMIT_EVERY: u64 = 50_000;
 /// How many indexing batches to keep loading ahead of the model. Preprocessed images are small
@@ -77,6 +85,7 @@ pub fn ensure_index(
   options: &IndexOptions,
 ) -> Result<()> {
   // Read before the walk, so that an image another rclip run indexes meanwhile is not taken for a missing one.
+  desktop_event(serde_json::json!({"stage":"reading-index"}));
   let indexed = db.filepaths(directory)?;
   let progress = progress_bar();
   let mut indexer = Indexer {
@@ -87,11 +96,22 @@ pub fn ensure_index(
     unreadable_dirs: Vec::new(),
     reported_missing_codec: false,
     scanned: 0,
+    unchanged: 0,
+    updated: 0,
+    skipped: 0,
+    last_report: Instant::now(),
+    start: Instant::now(),
+    desktop: std::env::var_os("RCLIP_DESKTOP_PROGRESS").as_deref() == Some(std::ffi::OsStr::new("1")),
   };
+  desktop_event(serde_json::json!({"stage":"indexing"}));
+  indexer.snapshot(true);
   let result = indexer.run(encoder, filter, directory);
   progress.finish();
   result?;
+  indexer.snapshot(true);
+  desktop_event(serde_json::json!({"stage":"finalizing"}));
   indexer.mark_missing_images_as_deleted(indexed, filter, directory)?;
+  desktop_event(serde_json::json!({"stage":"index-finished"}));
   eprintln!();
   Ok(())
 }
@@ -107,9 +127,32 @@ struct Indexer<'a> {
   /// Whether this run has reported why it skips HEIC images, which every platform reports with one reason.
   reported_missing_codec: bool,
   scanned: u64,
+  unchanged: u64,
+  updated: u64,
+  skipped: u64,
+  last_report: Instant,
+  start: Instant,
+  desktop: bool,
 }
 
 impl Indexer<'_> {
+  fn snapshot(&mut self, force: bool) {
+    if !self.desktop || (!force && self.last_report.elapsed() < Duration::from_secs(1)) {
+      return;
+    }
+    self.last_report = Instant::now();
+    let elapsed = self.start.elapsed().as_secs_f64();
+    let rate = if elapsed > 0.0 { self.scanned as f64 / elapsed } else { 0.0 };
+    let total = self.progress.length();
+    let eta = total.filter(|&n| n >= self.scanned && rate > 0.0)
+      .map(|n| ((n - self.scanned) as f64 / rate).ceil() as u64);
+    desktop_event(serde_json::json!({
+      "scanned": self.scanned, "total": total, "unchanged": self.unchanged,
+      "updated": self.updated, "skipped": self.skipped,
+      "rate": rate, "eta": eta
+    }));
+  }
+
   fn run(&mut self, encoder: impl FnOnce() -> Result<Encoder>, filter: &PathFilter, directory: &str) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let (entries_tx, entries_rx) = bounded::<Result<FileEntry, WalkIssue>>(4096);
@@ -195,13 +238,19 @@ impl Indexer<'_> {
     let mut batch = Batch { images: Vec::new(), tensors: Vec::new() };
 
     loop {
+      self.snapshot(false);
       let busy = inference.as_ref().map_or(0, |inference| inference.busy);
       let ready = batch.images.len() >= batch_size || (!walking && in_flight == 0 && !batch.images.is_empty());
       // Keep one batch running and one queued.
       if ready && busy < 2 {
         let inference = match &mut inference {
           Some(inference) => inference,
-          None => inference.insert(Inference::spawn(encoder.take().expect("the encoder is loaded once")()?)),
+          None => {
+            desktop_event(serde_json::json!({"stage":"loading-visual-model"}));
+            let loaded = encoder.take().expect("the encoder is loaded once")()?;
+            desktop_event(serde_json::json!({"stage":"indexing"}));
+            inference.insert(Inference::spawn(loaded))
+          },
         };
         let count = batch.images.len().min(batch_size);
         let images = batch.images.drain(..count).collect();
@@ -239,12 +288,13 @@ impl Indexer<'_> {
               batch.images.push((entry, hash));
             }
             Err(ImageError::NoHeifCodec(reason)) => {
+              self.skipped += 1;
               if !self.reported_missing_codec {
                 self.reported_missing_codec = true;
                 self.warn(format!("skipping HEIC images: {reason}"));
               }
             }
-            Err(error) => self.warn(skip_message(&entry.path, &error)),
+            Err(error) => { self.skipped += 1; self.warn(skip_message(&entry.path, &error)); },
           }
         },
         recv(embeddings) -> message => {
@@ -252,9 +302,10 @@ impl Indexer<'_> {
           inference.as_mut().expect("embeddings come from a running inference").busy -= 1;
           match embeddings {
             Ok(embeddings) => self.store(&images, &embeddings)?,
-            Err(error) => self.warn(format!("error computing features: {error:#}")),
+            Err(error) => { self.skipped += images.len() as u64; self.warn(format!("error computing features: {error:#}")); },
           }
         },
+        default(Duration::from_secs(1)) => {},
       }
     }
   }
@@ -273,6 +324,7 @@ impl Indexer<'_> {
         self.db.restore_image(&entry.path)?;
       }
       self.seen.insert(entry.path);
+      self.unchanged += 1;
       return Ok(());
     }
     jobs.send(Job::Hash(entry)).expect("loaders outlive the scan");
@@ -296,6 +348,7 @@ impl Indexer<'_> {
       hash,
     })?;
     self.seen.insert(entry.path.clone());
+    self.updated += 1;
     Ok(())
   }
 

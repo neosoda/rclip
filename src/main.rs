@@ -41,6 +41,7 @@ fn run(options: &Options) -> Result<ExitCode> {
     return Ok(ExitCode::FAILURE);
   }
 
+  index::desktop_event(serde_json::json!({"stage":"opening-folder"}));
   let directory = current_directory()?;
   let filter = PathFilter::new(&args.exclude)?;
   if snap::is_snap() {
@@ -49,8 +50,10 @@ fn run(options: &Options) -> Result<ExitCode> {
 
   let datadir = paths::datadir()?;
   let reset = if args.no_indexing { VectorCacheReset::Forbid } else { VectorCacheReset::Allow };
+  index::desktop_event(serde_json::json!({"stage":"opening-database"}));
   let db = Db::open(&datadir.join("db.sqlite3"), reset)?;
   let files = ModelFiles::new(&datadir);
+  index::desktop_event(serde_json::json!({"stage":"loading-model-files"}));
   files.ensure_downloaded()?;
   let text_queries = if args.interactive { TextQueries::Many } else { TextQueries::One };
   let model = Model::new(files, text_queries);
@@ -84,6 +87,7 @@ fn run(options: &Options) -> Result<ExitCode> {
     return Ok(ExitCode::SUCCESS);
   }
 
+  index::desktop_event(serde_json::json!({"stage":"searching"}));
   let search = Search { db: &db, model: &model, filter: &filter, directory: &directory };
   let query = Query { query: args.query.as_deref().unwrap_or_default(), add: &args.add, subtract: &args.subtract };
   match search.search(&query, options.top_k, None) {
