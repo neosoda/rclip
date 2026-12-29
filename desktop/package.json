@@ -1,6 +1,6 @@
 {
   "name": "neoclip-desktop",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "prepare:payload": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-payload.ps1",
-    "test:progress": "node --experimental-strip-types --test tests/progress.test.mjs"
+    "test:progress": "node --experimental-strip-types --test tests/progress.test.mjs",
+    "test:relevance": "node --experimental-strip-types --test tests/relevance.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

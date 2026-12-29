@@ -6,6 +6,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import "./style.css";
 import { cleanTerminal, formatElapsed, type IndexProgress } from "./progress";
+import { defaultThreshold, filterMatches, type SearchKind } from "./relevance";
 
 type Match = { filepath: string; score: number };
 type Report = { copied: number; skipped: number; errors: string[] };
@@ -48,7 +49,11 @@ function App() {
   const [negative, setNegative] = useState("");
   const [advanced, setAdvanced] = useState(false);
   const [settings, setSettings] = useState(false);
-  const [results, setResults] = useState<Match[]>([]);
+  const [candidates, setResults] = useState<Match[]>([]);
+  const [searchKind, setSearchKind] = useState<SearchKind>("text");
+  const [threshold, setThreshold] = useState<number | null>(null);
+  const [lastQuery, setLastQuery] = useState("");
+  const results = filterMatches(candidates, threshold);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<Match | null>(null);
   const [busy, setBusy] = useState(false);
@@ -154,9 +159,16 @@ function App() {
     setStatus(indexOnly ? "Actualisation de l’index…" : "Recherche en cours…");
     try {
       const data = await invoke<Match[]>("run_engine", { request: { folder: prefs.folder, executable: prefs.executable, query, reference, negative, limit: prefs.limit, skipIndex: prefs.skipIndex, indexOnly } });
-      if (!indexOnly) { setResults(data); setSelected(new Set()); setSearched(true); setGeneration(n => n + 1); }
+      if (!indexOnly) {
+        const text = query.trim();
+        const kind: SearchKind = negative.trim() || (text && reference) || /^\d*\.?\d+:/.test(text) ? "combined" : reference ? "image" : "text";
+        setSearchKind(kind);
+        setThreshold(defaultThreshold(kind));
+        setLastQuery(text || filename(reference));
+        setResults(data); setSelected(new Set()); setSearched(true); setGeneration(n => n + 1);
+      }
       setOperation("done");
-      setStatus(indexOnly ? "Index actualisé." : data.length + " résultat" + (data.length !== 1 ? "s" : "") + " · classés par pertinence");
+      setStatus(indexOnly ? "Index actualisé." : "Recherche terminée · résultats filtrés par pertinence");
     } catch (e) {
       const message = errorText(e);
       if (message === "Opération annulée.") { setStatus(message); setOperation("cancelled"); }
@@ -197,10 +209,11 @@ function App() {
         {!engine && <div className="notice">Moteur rclip non détecté. Réinstallez NeoClip ou indiquez son chemin dans <button className="text-button" onClick={() => setSettings(true)}>les paramètres</button>.</div>}
         {settings && <div className="settings"><div className="settings-title"><strong>Paramètres</strong><button className="quiet" onClick={() => setSettings(false)}>Fermer</button></div><label>Exécutable rclip</label><div className="inline"><input aria-label="Chemin de rclip" readOnly value={prefs.executable || engine} placeholder="Détection automatique via PATH"/><button disabled={locked} onClick={pickEngine}>Choisir</button><button disabled={locked} onClick={() => update("executable", "")}>Auto</button></div><p className="muted">Moteur et modèle inclus dans le pack Windows. Un autre exécutable peut être sélectionné si nécessaire.</p><div className="inline"><label className="checkbox"><input type="checkbox" checked={prefs.skipIndex} disabled={locked} onChange={e => update("skipIndex", e.target.checked)}/> Ne pas actualiser l’index à chaque recherche</label></div><p className="muted">À activer seulement si les images n’ont pas changé.</p></div>}
         <form className="search" onSubmit={e => { e.preventDefault(); void run(); }}>
-          <label className="eyebrow" htmlFor="query">QUE RECHERCHEZ-VOUS ?</label><div className="search-row"><span className="search-icon" aria-hidden="true">⌕</span><input id="query" ref={searchInput} value={query} onChange={e => setQuery(e.target.value)} placeholder="Ex. abandoned house in a forest" disabled={locked}/><button type="button" className="secondary" disabled={locked} onClick={pickReference}>+ Image</button><button className="primary" type="submit" disabled={locked || !prefs.folder || (!query.trim() && !reference)}>Rechercher</button></div>
+          <label className="eyebrow" htmlFor="query">QUE RECHERCHEZ-VOUS ?</label><div className="search-row"><span className="search-icon" aria-hidden="true">⌕</span><input id="query" ref={searchInput} value={query} onChange={e => setQuery(e.target.value)} placeholder="Ex. bicycle, red car, forest" disabled={locked}/><button type="button" className="secondary" disabled={locked} onClick={pickReference}>+ Image</button><button className="primary" type="submit" disabled={locked || !prefs.folder || (!query.trim() && !reference)}>Rechercher</button></div>
           {reference && <div className="reference"><span title={reference}>Image de référence : {filename(reference)}</span><button type="button" disabled={locked} className="text-button" onClick={() => setReference("")}>Retirer</button></div>}
-          <div className="options"><button type="button" className="text-button" onClick={() => setAdvanced(v => !v)}>{advanced ? "▾" : "▸"} Options de recherche</button><label>Résultats <select value={prefs.limit} disabled={locked} onChange={e => update("limit", Number(e.target.value))}>{[25,50,100,250,500,1000].map(n => <option key={n}>{n}</option>)}</select></label></div>
+          <div className="options"><button type="button" className="text-button" onClick={() => setAdvanced(v => !v)}>{advanced ? "▾" : "▸"} Options de recherche</button><label>Maximum <select value={prefs.limit} disabled={locked} onChange={e => update("limit", Number(e.target.value))}>{[25,50,100,250,500,1000].map(n => <option key={n}>{n}</option>)}</select></label></div>
           {advanced && <label className="negative">Exclure visuellement <input value={negative} onChange={e => setNegative(e.target.value)} placeholder="Ex. people, cars" disabled={locked}/></label>}
+        <p className="muted">Pour une meilleure précision, essayez une description en anglais (ex. « a bicycle » pour « vélo »).</p>
         </form>
       </section>
       <div className="status" role="status"><div className="status-left">{busy && <span className="spinner"/>}<span>{exporting ? "Export en cours…" : status}</span></div>{busy && <button onClick={() => { void invoke("cancel_engine").catch(e => setError(errorText(e))); setStatus("Annulation en cours…"); }}>Annuler</button>}</div>
@@ -216,8 +229,14 @@ function App() {
         {log && <details className="logs" open={busy ? true : undefined}><summary>Journal du moteur</summary><pre>{log}</pre></details>}
       </section>}
       {error && <div className="error" role="alert"><div>{error}</div><button className="quiet" onClick={() => setError("")}>Fermer</button></div>}
-      <section className="results"><div className="results-header"><div><h2>Résultats</h2><p>{selected.size ? selected.size + " sélectionné(s)" : results.length ? "Sélectionnez des images pour les exporter." : "Les meilleures correspondances apparaîtront ici."}</p></div>{results.length > 0 && <div className="result-actions"><button disabled={locked} onClick={() => setSelected(selected.size === results.length ? new Set() : new Set(results.map(r => r.filepath)))}>{selected.size === results.length ? "Tout désélectionner" : "Tout sélectionner"}</button><button disabled={locked || !selected.size} onClick={() => void copyPaths([...selected])}>Copier chemins</button><button disabled={locked || !selected.size} onClick={() => void exportFiles([...selected])}>Exporter</button></div>}</div>
-        {results.length ? <div className="gallery" key={generation}>{results.map(r => <article key={r.filepath} className={"tile" + (selected.has(r.filepath) ? " selected" : "")}><button className="image-button" disabled={locked} onClick={() => setPreview(r)} aria-label={"Aperçu de " + filename(r.filepath)}><Thumbnail path={r.filepath}/></button><div className="tile-meta"><label className="tile-select"><input type="checkbox" checked={selected.has(r.filepath)} disabled={locked} onChange={() => toggle(r.filepath)} aria-label={"Sélectionner " + filename(r.filepath)}/><span title={r.filepath}>{filename(r.filepath)}</span></label><span className="score" title="Score brut de similarité, comparable uniquement pour cette recherche">{r.score.toFixed(3)}</span></div></article>)}</div> : <div className="empty"><div className="empty-icon" aria-hidden="true">▧</div><h3>{searched ? "Aucune image trouvée" : "Vos images, sans les chercher une par une."}</h3><p>{searched ? "Vérifiez le dossier ou actualisez l’index." : "Décrivez une scène, un objet ou une ambiance. NeoClip retrouve les images correspondantes sans déplacer vos fichiers."}</p></div>}
+      <section className="results">
+        {searched && <div className="relevance-panel">
+          <div className="relevance-heading"><div><strong>Filtre de pertinence</strong><p>{results.length} / {candidates.length} correspondances affichées pour « {lastQuery} »</p></div><div className="result-actions"><button disabled={locked} onClick={() => { setThreshold(defaultThreshold(searchKind)); setSelected(new Set()); setPreview(null); }}>Réglage conseillé</button><button disabled={locked || threshold === null} onClick={() => { setThreshold(null); setSelected(new Set()); setPreview(null); }}>Tout afficher</button></div></div>
+          <div className="relevance-controls"><label htmlFor="threshold">Score minimum</label><input id="threshold" type="range" min={searchKind === "combined" ? -2 : 0} max={searchKind === "combined" ? 2 : 1} step="0.01" value={threshold ?? (searchKind === "combined" ? -2 : 0)} disabled={locked} onChange={e => { setThreshold(Number(e.target.value)); setSelected(new Set()); setPreview(null); }}/><strong>{threshold === null ? "Désactivé" : threshold.toFixed(2)}</strong></div>
+          <p className="muted">Meilleur score : {candidates.length ? candidates[0].score.toFixed(3) : "—"}. Le seuil est indicatif, pas une probabilité. {searchKind === "combined" ? "Les scores des requêtes combinées varient selon les termes ; le filtre est désactivé par défaut." : "Augmentez le seuil pour réduire les faux positifs, ou baissez-le si des images pertinentes manquent."} Aucun nouveau calcul nécessaire.</p>
+        </div>}
+        <div className="results-header"><div><h2>Résultats</h2><p>{selected.size ? selected.size + " sélectionné(s)" : results.length ? "Sélectionnez des images pour les exporter." : "Les meilleures correspondances apparaîtront ici."}</p></div>{results.length > 0 && <div className="result-actions"><button disabled={locked} onClick={() => setSelected(selected.size === results.length ? new Set() : new Set(results.map(r => r.filepath)))}>{selected.size === results.length ? "Tout désélectionner" : "Tout sélectionner"}</button><button disabled={locked || !selected.size} onClick={() => void copyPaths([...selected])}>Copier chemins</button><button disabled={locked || !selected.size} onClick={() => void exportFiles([...selected])}>Exporter</button></div>}</div>
+        {results.length ? <div className="gallery" key={generation}>{results.map(r => <article key={r.filepath} className={"tile" + (selected.has(r.filepath) ? " selected" : "")}><button className="image-button" disabled={locked} onClick={() => setPreview(r)} aria-label={"Aperçu de " + filename(r.filepath)}><Thumbnail path={r.filepath}/></button><div className="tile-meta"><label className="tile-select"><input type="checkbox" checked={selected.has(r.filepath)} disabled={locked} onChange={() => toggle(r.filepath)} aria-label={"Sélectionner " + filename(r.filepath)}/><span title={r.filepath}>{filename(r.filepath)}</span></label><span className="score" title="Score brut de similarité, comparable uniquement pour cette recherche">{r.score.toFixed(3)}</span></div></article>)}</div> : <div className="empty"><div className="empty-icon" aria-hidden="true">▧</div><h3>{searched ? (candidates.length ? "Aucune correspondance au-dessus du seuil" : "Aucune image trouvée") : "Vos images, sans les chercher une par une."}</h3><p>{searched ? (candidates.length ? "Essayez une description anglaise ou baissez le seuil si nécessaire." : "Vérifiez le dossier ou actualisez l’index.") : "Décrivez une scène, un objet ou une ambiance. NeoClip retrouve les images correspondantes sans déplacer vos fichiers."}</p></div>}
       </section>
     </main>
     <footer><span>NeoClip · rclip / OpenCLIP</span><span>Aucune importation · Aucun compte</span></footer>

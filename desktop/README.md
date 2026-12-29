@@ -4,7 +4,7 @@ Interface Windows 10/11 x64 pour la recherche sémantique locale avec rclip. Lic
 
 ## Utilisation
 
-Le fichier **NeoClip_0.2.1_x64-setup.exe** généré par le build est un installateur NSIS unique pour l'utilisateur courant. Il contient NeoClip, le moteur rclip 5.1.6 compilé depuis le fork, les modèles OpenCLIP ONNX texte/image, le tokenizer et leurs notices, ainsi que l'installateur hors ligne WebView2. Aucun Scoop, Node.js, Rust, Python ou téléchargement de modèle requis chez l'utilisateur final. L'installation peut fonctionner sans Internet ; un accès au NAS ou au stockage cloud choisi reste nécessaire pour consulter ces fichiers. Aucun GPU spécifique requis.
+Le fichier **NeoClip_0.2.2_x64-setup.exe** généré par le build est un installateur NSIS unique pour l'utilisateur courant. Il contient NeoClip, le moteur rclip 5.1.6 compilé depuis le fork, les modèles OpenCLIP ONNX texte/image, le tokenizer et leurs notices, ainsi que l'installateur hors ligne WebView2. Aucun Scoop, Node.js, Rust, Python ou téléchargement de modèle requis chez l'utilisateur final. L'installation peut fonctionner sans Internet ; un accès au NAS ou au stockage cloud choisi reste nécessaire pour consulter ces fichiers. Aucun GPU spécifique requis.
 
 Après installation, lancer NeoClip depuis le menu Démarrer, sélectionner le dossier et indexer ou rechercher. Le premier usage prépare une copie locale du modèle dans le profil utilisateur ; l'index et le cache restent dans ce dossier inscriptible, indépendamment du dossier d'installation. Les index d'une installation rclip autonome ne sont pas importés automatiquement.
 
@@ -31,6 +31,12 @@ Développement : `npm run tauri dev` prépare également le payload. Pour tester
 - Miniatures, aperçu, ouverture dans l'explorateur, export sans écrasement, copie des chemins, thème clair/sombre et préférences.
 - Le score est une similarité brute et non une probabilité. Certains formats RAW/HEIC peuvent être trouvés sans miniature.
 - Les requêtes en anglais peuvent mieux fonctionner que le français ; aucun support GPU supplémentaire n'est ajouté.
+
+## Pertinence des résultats
+
+rclip renvoie les N meilleurs candidats même lorsqu'aucun ne correspond réellement. NeoClip filtre maintenant ces candidats localement : seuil indicatif initial de 0,25 pour une requête texte simple, 0,50 pour une image seule, désactivé pour les requêtes combinées dont les scores ne sont pas normalisés. Le curseur modifie immédiatement les résultats sans relancer le moteur. Les résultats peuvent être vides. Les scores ne sont pas des probabilités ; ces valeurs ne sont pas calibrées sur toutes les photothèques et ne garantissent pas la présence d'un objet. Privilégier les requêtes anglaises (ex. "a bicycle") avec le modèle actuel. Le moteur et les index restent inchangés.
+
+Tests du filtre : `npm run test:relevance` (Node.js 22 récent).
 
 ## Progression de l'indexation
 
