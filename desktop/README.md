@@ -32,6 +32,12 @@ Développement : `npm run tauri dev` prépare également le payload. Pour tester
 - Le score est une similarité brute et non une probabilité. Certains formats RAW/HEIC peuvent être trouvés sans miniature.
 - Les requêtes en anglais peuvent mieux fonctionner que le français ; aucun support GPU supplémentaire n'est ajouté.
 
+## Progression de l'indexation
+
+NeoClip lance l'indexation dans une console virtuelle (ConPTY sous Windows) afin que la barre native de rclip reste active, puis lance la recherche JSON avec `--no-indexing`. Le nombre parcouru, total, débit et ETA sont affichés lorsqu'ils sont effectivement émis par le moteur. Le temps écoulé est mesuré localement. Un parcours à 100 % ne signifie pas que les calculs IA ou le commit sont terminés ; seul le succès du processus confirme la fin. Si les compteurs ne sont pas disponibles, l'indicateur reste indéterminé. Windows 10 version 1809 minimum pour ConPTY.
+
+Tests du parseur : `npm run test:progress` (Node.js 22 récent).
+
 ## Recette avant publication
 
 1. Vérifier build frontend, tests Rust et génération du NSIS.

@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import "./style.css";
+import { parseIndexProgress, cleanTerminal, formatElapsed, type IndexProgress } from "./progress";
 
 type Match = { filepath: string; score: number };
 type Report = { copied: number; skipped: number; errors: string[] };
@@ -56,6 +57,13 @@ function App() {
   const [engine, setEngine] = useState("");
   const [error, setError] = useState("");
   const [log, setLog] = useState("");
+  const [stage, setStage] = useState("");
+  const [progress, setProgress] = useState<IndexProgress | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const started = useRef(0);
+  const terminalTail = useRef("");
+  const stageRef = useRef("");
+  const [operation, setOperation] = useState<"running" | "done" | "cancelled" | "failed" | null>(null);
   const [searched, setSearched] = useState(false);
   const [generation, setGeneration] = useState(0);
   const running = useRef(false);
@@ -70,8 +78,25 @@ function App() {
     return () => { active = false; };
   }, [prefs.executable]);
   useEffect(() => {
-    const subscription = listen<string>("engine-progress", e => setLog(old => (old + e.payload).slice(-6000)));
-    return () => { void subscription.then(unlisten => unlisten()); };
+    const subscriptions = [
+      listen<string>("engine-stage", e => {
+        if (!running.current) return;
+        stageRef.current = e.payload;
+        setStage(e.payload);
+        if (e.payload === "indexing") terminalTail.current = "";
+      }),
+      listen<string>("engine-progress", e => {
+        if (!running.current) return;
+        terminalTail.current = (terminalTail.current + e.payload).slice(-16000);
+        const clean = cleanTerminal(terminalTail.current);
+        setLog(clean.slice(-8000));
+        if (stageRef.current === "indexing") {
+          const next = parseIndexProgress(clean);
+          if (next) setProgress(old => !old || next.scanned >= old.scanned ? { ...old, ...next, total: next.total ?? old?.total } : old);
+        }
+      }),
+    ];
+    return () => { for (const subscription of subscriptions) void subscription.then(unlisten => unlisten()); };
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -81,6 +106,13 @@ function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  useEffect(() => {
+    if (!busy) return;
+    const tick = () => setElapsed(Math.floor((Date.now() - started.current) / 1000));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [busy]);
   const update = <K extends keyof Preferences>(key: K, value: Preferences[K]) => setPrefs(p => ({ ...p, [key]: value }));
 
   async function pickFolder() {
@@ -88,7 +120,7 @@ function App() {
       const p = await open({ directory: true, multiple: false, title: "Dossier d’images" });
       if (typeof p === "string" && p !== prefs.folder) {
         update("folder", p); setResults([]); setSelected(new Set()); setPreview(null); setSearched(false);
-        setError(""); setStatus("Dossier sélectionné. Lancez une recherche ou une indexation.");
+        setOperation(null); setError(""); setStatus("Dossier sélectionné. Lancez une recherche ou une indexation.");
       }
     } catch (e) { setError(errorText(e)); }
   }
@@ -109,17 +141,19 @@ function App() {
     if (!prefs.folder) { setError("Sélectionnez d’abord un dossier."); return; }
     if (!indexOnly && !query.trim() && !reference) { setError("Saisissez une description ou une image de référence."); return; }
     running.current = true;
-    setBusy(true); setError(""); setLog(""); setPreview(null);
+    started.current = Date.now(); terminalTail.current = ""; stageRef.current = "preparing";
+    setBusy(true); setError(""); setLog(""); setPreview(null); setStage("preparing"); setProgress(null); setElapsed(0); setOperation("running");
     setStatus(indexOnly ? "Actualisation de l’index…" : "Recherche en cours…");
     try {
       const data = await invoke<Match[]>("run_engine", { request: { folder: prefs.folder, executable: prefs.executable, query, reference, negative, limit: prefs.limit, skipIndex: prefs.skipIndex, indexOnly } });
       if (!indexOnly) { setResults(data); setSelected(new Set()); setSearched(true); setGeneration(n => n + 1); }
+      setOperation("done");
       setStatus(indexOnly ? "Index actualisé." : data.length + " résultat" + (data.length !== 1 ? "s" : "") + " · classés par pertinence");
     } catch (e) {
       const message = errorText(e);
-      if (message === "Opération annulée.") setStatus(message);
-      else { setError(message); setStatus("L’opération a échoué."); }
-    } finally { running.current = false; setBusy(false); }
+      if (message === "Opération annulée.") { setStatus(message); setOperation("cancelled"); }
+      else { setError(cleanTerminal(message)); setStatus("L’opération a échoué."); setOperation("failed"); }
+    } finally { setElapsed(Math.floor((Date.now() - started.current) / 1000)); running.current = false; setBusy(false); }
   }
   function toggle(path: string) {
     setSelected(old => {
@@ -162,7 +196,15 @@ function App() {
         </form>
       </section>
       <div className="status" role="status"><div className="status-left">{busy && <span className="spinner"/>}<span>{exporting ? "Export en cours…" : status}</span></div>{busy && <button onClick={() => { void invoke("cancel_engine").catch(e => setError(errorText(e))); setStatus("Annulation en cours…"); }}>Annuler</button>}</div>
-      {(busy || error) && log && <details className="logs"><summary>Journal rclip</summary><pre>{log}</pre></details>}
+      {operation && <section className="index-panel" aria-label="Suivi de l’opération">
+        <div className="index-heading"><strong>{operation === "done" ? "Opération terminée" : operation === "cancelled" ? "Opération annulée" : operation === "failed" ? "Opération interrompue" : stage === "preparing" ? "Préparation du moteur et du modèle" : stage === "searching" ? "Recherche des correspondances" : stage === "index-finished" ? "Indexation terminée" : progress?.total !== undefined && progress.scanned >= progress.total ? "Finalisation de l’index" : "Parcours et indexation des images"}</strong><span>{formatElapsed(elapsed)} écoulé</span></div>
+        {progress && <><div className="index-count"><span>{progress.scanned.toLocaleString("fr-FR")}{progress.total !== undefined ? " / " + progress.total.toLocaleString("fr-FR") : ""} images parcourues</span>{progress.total !== undefined && progress.total > 0 && <strong>{Math.min(100, Math.floor(progress.scanned / progress.total * 100))} % du parcours</strong>}</div>
+          {progress.total !== undefined && progress.total > 0 ? <progress max={progress.total} value={Math.min(progress.scanned, progress.total)} aria-label="Progression du parcours des images"/> : busy && <progress aria-label="Parcours en cours"/>}
+          <div className="index-metrics">{progress.rate && <span>Vitesse : {progress.rate}</span>}{busy && stage === "indexing" && progress.eta && progress.scanned < (progress.total ?? Infinity) && <span>Temps restant (parcours) : {progress.eta}</span>}</div></>}
+        {!progress && busy && <><progress aria-label="Opération en cours"/><p className="muted">{stage === "indexing" ? "En attente des premiers compteurs du moteur. Le total est calculé par rclip." : "En cours… aucun pourcentage fiable disponible."}</p></>}
+        {busy && stage === "indexing" && progress && <p className="muted">Le parcours et les calculs IA se chevauchent. L’index est prêt uniquement après confirmation du moteur.</p>}
+        {log && <details className="logs" open={busy ? true : undefined}><summary>Journal du moteur</summary><pre>{log}</pre></details>}
+      </section>}
       {error && <div className="error" role="alert"><div>{error}</div><button className="quiet" onClick={() => setError("")}>Fermer</button></div>}
       <section className="results"><div className="results-header"><div><h2>Résultats</h2><p>{selected.size ? selected.size + " sélectionné(s)" : results.length ? "Sélectionnez des images pour les exporter." : "Les meilleures correspondances apparaîtront ici."}</p></div>{results.length > 0 && <div className="result-actions"><button disabled={locked} onClick={() => setSelected(selected.size === results.length ? new Set() : new Set(results.map(r => r.filepath)))}>{selected.size === results.length ? "Tout désélectionner" : "Tout sélectionner"}</button><button disabled={locked || !selected.size} onClick={() => void copyPaths([...selected])}>Copier chemins</button><button disabled={locked || !selected.size} onClick={() => void exportFiles([...selected])}>Exporter</button></div>}</div>
         {results.length ? <div className="gallery" key={generation}>{results.map(r => <article key={r.filepath} className={"tile" + (selected.has(r.filepath) ? " selected" : "")}><button className="image-button" disabled={locked} onClick={() => setPreview(r)} aria-label={"Aperçu de " + filename(r.filepath)}><Thumbnail path={r.filepath}/></button><div className="tile-meta"><label className="tile-select"><input type="checkbox" checked={selected.has(r.filepath)} disabled={locked} onChange={() => toggle(r.filepath)} aria-label={"Sélectionner " + filename(r.filepath)}/><span title={r.filepath}>{filename(r.filepath)}</span></label><span className="score" title="Score brut de similarité, comparable uniquement pour cette recherche">{r.score.toFixed(3)}</span></div></article>)}</div> : <div className="empty"><div className="empty-icon" aria-hidden="true">▧</div><h3>{searched ? "Aucune image trouvée" : "Vos images, sans les chercher une par une."}</h3><p>{searched ? "Vérifiez le dossier ou actualisez l’index." : "Décrivez une scène, un objet ou une ambiance. NeoClip retrouve les images correspondantes sans déplacer vos fichiers."}</p></div>}

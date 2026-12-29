@@ -7,7 +7,8 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
-    "prepare:payload": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-payload.ps1"
+    "prepare:payload": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-payload.ps1",
+    "test:progress": "node --experimental-strip-types --test tests/progress.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",
