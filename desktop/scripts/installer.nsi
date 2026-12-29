@@ -1,4 +1,4 @@
-; RclipGUI self-contained per-user installer. No online bootstrapper.
+﻿; RclipGUI self-contained per-user installer. No online bootstrapper.
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -16,7 +16,6 @@ Name "RclipGUI ${VERSION}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\RclipGUI"
 RequestExecutionLevel user
-SetShellVarContext current
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
@@ -27,8 +26,8 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "RclipGUI contributors; rclip by Yurij Mikhalevich and contributors"
 
 !define MUI_ABORTWARNING
-!define MUI_ICON "..\src-tauri\icons\icon.ico"
-!define MUI_UNICON "..\src-tauri\icons\icon.ico"
+!define MUI_ICON "${ICON}"
+!define MUI_UNICON "${ICON}"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\RclipGUI-app.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "RclipGUI"
 !insertmacro MUI_PAGE_WELCOME
@@ -45,10 +44,12 @@ LangString InstallFailed ${LANG_FRENCH} "Installation incomplète. Fermez RclipG
 LangString InstallFailed ${LANG_ENGLISH} "Installation incomplete. Close RclipGUI and run the installer again."
 
 Function .onInit
+  SetShellVarContext current
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\RclipGUI"
-  IfSilent +2
-    MessageBox MB_OKCANCEL|MB_ICONINFORMATION "$(CloseApp)" IDOK +2
-    Abort
+  IfSilent done
+  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "$(CloseApp)" IDOK done
+  Abort
+  done:
 FunctionEnd
 
 Section "RclipGUI" SEC_APP
@@ -84,6 +85,7 @@ Section "RclipGUI" SEC_APP
 SectionEnd
 
 Function un.onInit
+  SetShellVarContext current
   ; Never recursively remove a user-selected arbitrary folder.
   StrCmp $INSTDIR "$LOCALAPPDATA\Programs\RclipGUI" +2
     Abort

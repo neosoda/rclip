@@ -117,7 +117,7 @@ if ($WithInstaller -or $InstallerOnly) {
     $setupTemp = "$setupExe.partial.exe"
     if (Test-Path -LiteralPath $setupTemp) { Remove-Item -LiteralPath $setupTemp -Force }
     Write-Host 'Building offline NSIS installer from the same payload...'
-    & $nsisExe "/DVERSION=$version" "/DSTAGE=$stage" "/DOUTPUT=$setupTemp" (Join-Path $desktop 'scripts\installer.nsi')
+    & $nsisExe "/DVERSION=$version" "/DSTAGE=$stage" "/DOUTPUT=$setupTemp" "/DICON=$(Join-Path $tauri 'icons\icon.ico')" (Join-Path $desktop 'scripts\installer.nsi')
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $setupTemp -PathType Leaf)) { throw 'NSIS installer compilation failed.' }
     Move-Item -LiteralPath $setupTemp -Destination $setupExe -Force
     Write-Host "Installer: $setupExe"
