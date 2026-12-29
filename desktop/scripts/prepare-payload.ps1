@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
-    throw 'NeoClip 0.2 currently supports Windows x64 builds only.'
+    throw 'NeoClip currently supports Windows x64 builds only.'
 }
 if ($env:TAURI_ENV_TARGET_TRIPLE -and $env:TAURI_ENV_TARGET_TRIPLE -ne 'x86_64-pc-windows-msvc') {
     throw 'Unsupported build target: use x86_64-pc-windows-msvc.'
@@ -59,15 +59,35 @@ try {
     git submodule update --init --depth 1 vendor/libraw
     if ($LASTEXITCODE -ne 0) { throw 'LibRaw submodule initialization failed.' }
     $target = Join-Path $cache 'engine-target'
+    # Use the normal upstream development build (prebuilt ONNX Runtime).
+    # Its Windows C/C++ runtime is dynamic; do not force a mismatched static CRT.
     $savedFlags = $env:RUSTFLAGS
+    $savedOrt = $env:ORT_LIB_LOCATION
     try {
-        # Match the upstream Windows release's static C/C++ runtime.
-        $env:RUSTFLAGS = '-C target-feature=+crt-static'
+        Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+        Remove-Item Env:ORT_LIB_LOCATION -ErrorAction SilentlyContinue
         cargo build --locked --release --bin rclip --target x86_64-pc-windows-msvc --target-dir $target
         if ($LASTEXITCODE -ne 0) { throw 'Native rclip compilation failed.' }
-    } finally { $env:RUSTFLAGS = $savedFlags }
+    } finally { $env:RUSTFLAGS = $savedFlags; $env:ORT_LIB_LOCATION = $savedOrt }
     $built = Join-Path $target 'x86_64-pc-windows-msvc\release\rclip.exe'
     Copy-Item -LiteralPath $built -Destination (Join-Path $engine 'rclip.exe') -Force
+    # App-local deployment of the toolset's redistributable runtime, not DLLs from System32.
+    # This avoids requiring a separate VC++ installation on end-user computers.
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (-not (Test-Path -LiteralPath $vswhere)) { throw 'Visual Studio Build Tools / vswhere not found.' }
+    $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (-not $vs) { throw 'Visual C++ x64 Build Tools not found.' }
+    $redistRoot = Join-Path $vs 'VC\Redist\MSVC'
+    $crt = @(Get-ChildItem -LiteralPath $redistRoot -Directory | Where-Object { $_.Name -match '^\d+(\.\d+)+$' } | Sort-Object { [version]$_.Name } -Descending | ForEach-Object {
+        Get-ChildItem -Path (Join-Path $_.FullName 'x64\Microsoft.VC*.CRT') -Directory -ErrorAction SilentlyContinue
+    } | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'vcruntime140.dll') } | Select-Object -First 1)
+    if ($crt.Count -ne 1) { throw 'The redistributable x64 MSVC CRT folder was not found. Add the VC++ Redistributable component to Visual Studio Build Tools.' }
+    Get-ChildItem -LiteralPath $crt[0].FullName -File -Filter '*.dll' | Copy-Item -Destination $engine -Force
+    # If the chosen ONNX build provides app-local DLLs, retain them next to the executable.
+    $nativeDlls = @(Get-ChildItem -LiteralPath (Split-Path -Parent $built) -File -Filter 'onnxruntime*.dll')
+    foreach ($dll in $nativeDlls) { Copy-Item -LiteralPath $dll.FullName -Destination $engine -Force }
+    $builtVersion = & (Join-Path $engine 'rclip.exe') --version
+    if ($LASTEXITCODE -ne 0 -or "$builtVersion" -notmatch '5\.1\.6') { throw 'The rebuilt rclip executable did not start.' }
     # The upstream SBOM is for the original binary, not this locally compiled fork.
     Move-Item -LiteralPath (Join-Path $engine 'rclip.cdx.json') -Destination (Join-Path $engine 'upstream-5.1.6.cdx.json') -Force
     Set-Content -LiteralPath (Join-Path $engine 'NEOCLIP-BUILD.txt') -Encoding UTF8 -Value @(

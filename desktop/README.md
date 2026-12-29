@@ -4,7 +4,7 @@ Interface Windows 10/11 x64 pour la recherche sémantique locale avec rclip. Lic
 
 ## Utilisation
 
-Le fichier **NeoClip_0.2.0_x64-setup.exe** généré par le build est un installateur NSIS unique pour l'utilisateur courant. Il contient NeoClip, le moteur rclip 5.1.6 compilé depuis le fork, les modèles OpenCLIP ONNX texte/image, le tokenizer et leurs notices, ainsi que l'installateur hors ligne WebView2. Aucun Scoop, Node.js, Rust, Python ou téléchargement de modèle requis chez l'utilisateur final. L'installation peut fonctionner sans Internet ; un accès au NAS ou au stockage cloud choisi reste nécessaire pour consulter ces fichiers. Aucun GPU spécifique requis.
+Le fichier **NeoClip_0.2.1_x64-setup.exe** généré par le build est un installateur NSIS unique pour l'utilisateur courant. Il contient NeoClip, le moteur rclip 5.1.6 compilé depuis le fork, les modèles OpenCLIP ONNX texte/image, le tokenizer et leurs notices, ainsi que l'installateur hors ligne WebView2. Aucun Scoop, Node.js, Rust, Python ou téléchargement de modèle requis chez l'utilisateur final. L'installation peut fonctionner sans Internet ; un accès au NAS ou au stockage cloud choisi reste nécessaire pour consulter ces fichiers. Aucun GPU spécifique requis.
 
 Après installation, lancer NeoClip depuis le menu Démarrer, sélectionner le dossier et indexer ou rechercher. Le premier usage prépare une copie locale du modèle dans le profil utilisateur ; l'index et le cache restent dans ce dossier inscriptible, indépendamment du dossier d'installation. Les index d'une installation rclip autonome ne sont pas importés automatiquement.
 
@@ -36,7 +36,7 @@ Développement : `npm run tauri dev` prépare également le payload. Pour tester
 
 Le moteur rclip du fork est compilé avec le protocole opt-in `RCLIP_DESKTOP_PROGRESS=1`. Il émet des événements JSON sur stderr, indépendants du terminal, tandis que stdout reste réservé aux résultats JSON. NeoClip affiche les phases, les images parcourues, déjà à jour, actualisées et ignorées, le débit et l'ETA du parcours. Une absence de signal prolongée est signalée ; aucune progression fictive n'est affichée. La fin est confirmée uniquement par le code de sortie. Les index existants du pack restent compatibles.
 
-Le build Windows nécessite également Git, CMake et NASM (voir `scripts/prepare-payload.ps1`). Il compile le moteur du fork depuis le Cargo.lock amont, avec le sous-module LibRaw, et réutilise le cache Cargo. Le SHA-256 du moteur compilé est enregistré dans NEOCLIP-BUILD.txt ; l'archive officielle vérifiée fournit les notices et le SBOM amont de référence, non un SBOM certifiant le nouveau binaire. Les modèles et WebView2 restent inclus. Avant diffusion publique, vérifier les notices et générer un SBOM propre au build.
+Le build Windows nécessite également Git, CMake et NASM (voir `scripts/prepare-payload.ps1`). Il compile le moteur du fork depuis le Cargo.lock amont, avec le sous-module LibRaw, et réutilise le cache Cargo. Le moteur utilise les bibliothèques ONNX précompilées prévues pour le build de développement amont, et les DLL redistribuables Visual C++ x64 sont copiées depuis les Build Tools dans le dossier du moteur (pas depuis System32). Le SHA-256 du moteur compilé est enregistré dans NEOCLIP-BUILD.txt ; l'archive officielle vérifiée fournit les notices et le SBOM amont de référence, non un SBOM certifiant le nouveau binaire. Les modèles et WebView2 restent inclus. Avant diffusion publique, vérifier les notices et générer un SBOM propre au build.
 
 ## Recette avant publication
 
