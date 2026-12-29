@@ -109,3 +109,47 @@ $files = [ordered]@{
 }
 foreach ($name in $files.Keys) { Get-PinnedFile "$hub/$name" (Join-Path $model $name) $files[$name] }
 Write-Host 'Offline payload ready: rclip 5.1.6, OpenCLIP, notices and tokenizer.'
+
+# Translation runtime and quantized OPUS-MT model are served only from local frontend assets.
+$desktop = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$translation = Join-Path $desktop 'public\translator'
+$runtime = Join-Path $translation 'runtime'
+$transformers = Join-Path $desktop 'node_modules\@huggingface\transformers'
+if (-not (Test-Path -LiteralPath (Join-Path $transformers 'package.json'))) { throw 'Run npm install before building NeoClip.' }
+$transformersVersion = (Get-Content -LiteralPath (Join-Path $transformers 'package.json') -Raw | ConvertFrom-Json).version
+if ($transformersVersion -ne '3.8.1') { throw "Unexpected Transformers.js version: $transformersVersion" }
+New-Item -ItemType Directory -Force -Path $runtime | Out-Null
+foreach ($file in @('transformers.web.min.js','ort-wasm-simd-threaded.jsep.mjs','ort-wasm-simd-threaded.jsep.wasm')) {
+    Copy-Item -LiteralPath (Join-Path $transformers "dist\$file") -Destination $runtime -Force
+}
+Copy-Item -LiteralPath (Join-Path $transformers 'LICENSE') -Destination (Join-Path $runtime 'TRANSFORMERS-LICENSE.txt') -Force
+$ortPackage = Join-Path $desktop 'node_modules\onnxruntime-web'
+if (-not (Test-Path -LiteralPath $ortPackage)) { $ortPackage = Join-Path $transformers 'node_modules\onnxruntime-web' }
+if (Test-Path -LiteralPath $ortPackage) {
+    Get-ChildItem -LiteralPath $ortPackage -File | Where-Object { $_.Name -match '^(LICENSE|ThirdPartyNotices|NOTICE)' } | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $runtime "ONNXRUNTIME-$($_.Name)") -Force
+    }
+}
+$translationRevision = '6b166a182780e118c997879d0ad5be4b53671644'
+$translationHub = "https://huggingface.co/Xenova/opus-mt-fr-en/resolve/$translationRevision"
+$translationModel = Join-Path $translation 'models\Xenova\opus-mt-fr-en'
+$translationFiles = [ordered]@{
+    'config.json' = ''
+    'generation_config.json' = ''
+    'tokenizer.json' = ''
+    'tokenizer_config.json' = ''
+    'special_tokens_map.json' = ''
+    'README.md' = ''
+    'onnx/encoder_model_quantized.onnx' = 'e727cb26ac6bf816394c49671af69c9ae5798868fed1e40849872415dffc1772'
+    'onnx/decoder_model_merged_quantized.onnx' = '73bc7ac8e29c42e6f212ebcc29a2991d3646a04aabb642c0036aa54b40e4e1a9'
+}
+foreach ($name in $translationFiles.Keys) { Get-PinnedFile "$translationHub/$name" (Join-Path $translationModel $name) $translationFiles[$name] }
+Get-PinnedFile 'https://www.apache.org/licenses/LICENSE-2.0.txt' (Join-Path $translationModel 'LICENSE.txt')
+Set-Content -LiteralPath (Join-Path $translationModel 'NEOCLIP-NOTICE.txt') -Encoding UTF8 -Value @(
+    'OPUS-MT French to English: Helsinki-NLP/opus-mt-fr-en (Apache-2.0).',
+    'ONNX conversion and quantization: Xenova/opus-mt-fr-en.',
+    "Pinned revision: $translationRevision",
+    'https://huggingface.co/Helsinki-NLP/opus-mt-fr-en',
+    'https://huggingface.co/Xenova/opus-mt-fr-en'
+)
+Write-Host 'Offline French-English translator ready.'

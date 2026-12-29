@@ -7,15 +7,16 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import "./style.css";
 import { cleanTerminal, formatElapsed, type IndexProgress } from "./progress";
 import { defaultThreshold, filterMatches, type SearchKind } from "./relevance";
+import { translateQueries } from "./translation";
 
 type Match = { filepath: string; score: number };
 type Report = { copied: number; skipped: number; errors: string[] };
-type Preferences = { folder: string; executable: string; limit: number; theme: "dark" | "light"; skipIndex: boolean };
-const defaults: Preferences = { folder: "", executable: "", limit: 100, theme: "dark", skipIndex: false };
+type Preferences = { folder: string; executable: string; limit: number; theme: "dark" | "light"; skipIndex: boolean; translateFrench: boolean };
+const defaults: Preferences = { folder: "", executable: "", limit: 100, theme: "dark", skipIndex: false, translateFrench: true };
 function initial(): Preferences {
   try {
     const p = JSON.parse(localStorage.getItem("neoclip.preferences") || "{}");
-    return { ...defaults, folder: typeof p.folder === "string" ? p.folder : "", executable: typeof p.executable === "string" ? p.executable : "", limit: [25, 50, 100, 250, 500, 1000].includes(p.limit) ? p.limit : 100, theme: p.theme === "light" ? "light" : "dark", skipIndex: p.skipIndex === true };
+    return { ...defaults, folder: typeof p.folder === "string" ? p.folder : "", executable: typeof p.executable === "string" ? p.executable : "", limit: [25, 50, 100, 250, 500, 1000].includes(p.limit) ? p.limit : 100, theme: p.theme === "light" ? "light" : "dark", skipIndex: p.skipIndex === true, translateFrench: p.translateFrench !== false };
   } catch { return defaults; }
 }
 const filename = (p: string) => p.split(/[\\/]/).pop() || p;
@@ -53,6 +54,8 @@ function App() {
   const [searchKind, setSearchKind] = useState<SearchKind>("text");
   const [threshold, setThreshold] = useState<number | null>(null);
   const [lastQuery, setLastQuery] = useState("");
+  const [translationInfo, setTranslationInfo] = useState<{query: string; negative: string; warning?: string} | null>(null);
+  const translating = useRef<AbortController | null>(null);
   const results = filterMatches(candidates, threshold);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<Match | null>(null);
@@ -133,7 +136,7 @@ function App() {
       const p = await open({ directory: true, multiple: false, title: "Dossier d’images" });
       if (typeof p === "string" && p !== prefs.folder) {
         update("folder", p); setResults([]); setSelected(new Set()); setPreview(null); setSearched(false);
-        setOperation(null); setError(""); setStatus("Dossier sélectionné. Lancez une recherche ou une indexation.");
+        setOperation(null); setTranslationInfo(null); setError(""); setStatus("Dossier sélectionné. Lancez une recherche ou une indexation.");
       }
     } catch (e) { setError(errorText(e)); }
   }
@@ -157,8 +160,24 @@ function App() {
     started.current = Date.now(); terminalTail.current = ""; setLastSignal(Date.now());
     setBusy(true); setError(""); setLog(""); setPreview(null); setStage("preparing"); setProgress(null); setElapsed(0); setOperation("running");
     setStatus(indexOnly ? "Actualisation de l’index…" : "Recherche en cours…");
+    if (!indexOnly) setTranslationInfo(null);
     try {
-      const data = await invoke<Match[]>("run_engine", { request: { folder: prefs.folder, executable: prefs.executable, query, reference, negative, limit: prefs.limit, skipIndex: prefs.skipIndex, indexOnly } });
+      let effective = {query, negative};
+      if (!indexOnly && prefs.translateFrench && (query.trim() || negative.trim())) {
+        const controller = new AbortController();
+        translating.current = controller;
+        setStage("translating"); setStatus("Traduction locale français → anglais…");
+        try {
+          effective = await translateQueries(query, negative, controller.signal);
+          if (effective.query.trim() !== query.trim() || effective.negative.trim() !== negative.trim()) setTranslationInfo(effective);
+        } catch (e) {
+          if (controller.signal.aborted) throw new Error("Opération annulée.");
+          setTranslationInfo({...effective, warning: "Traduction locale indisponible : la requête originale a été utilisée. " + errorText(e)});
+        } finally { translating.current = null; }
+        if (controller.signal.aborted) throw new Error("Opération annulée.");
+        setStage("preparing"); setStatus("Recherche en cours…"); setLastSignal(Date.now());
+      }
+      const data = await invoke<Match[]>("run_engine", { request: { folder: prefs.folder, executable: prefs.executable, query: effective.query, reference, negative: effective.negative, limit: prefs.limit, skipIndex: prefs.skipIndex, indexOnly } });
       if (!indexOnly) {
         const text = query.trim();
         const kind: SearchKind = negative.trim() || (text && reference) || /^\d*\.?\d+:/.test(text) ? "combined" : reference ? "image" : "text";
@@ -209,16 +228,16 @@ function App() {
         {!engine && <div className="notice">Moteur rclip non détecté. Réinstallez NeoClip ou indiquez son chemin dans <button className="text-button" onClick={() => setSettings(true)}>les paramètres</button>.</div>}
         {settings && <div className="settings"><div className="settings-title"><strong>Paramètres</strong><button className="quiet" onClick={() => setSettings(false)}>Fermer</button></div><label>Exécutable rclip</label><div className="inline"><input aria-label="Chemin de rclip" readOnly value={prefs.executable || engine} placeholder="Détection automatique via PATH"/><button disabled={locked} onClick={pickEngine}>Choisir</button><button disabled={locked} onClick={() => update("executable", "")}>Auto</button></div><p className="muted">Moteur et modèle inclus dans le pack Windows. Un autre exécutable peut être sélectionné si nécessaire.</p><div className="inline"><label className="checkbox"><input type="checkbox" checked={prefs.skipIndex} disabled={locked} onChange={e => update("skipIndex", e.target.checked)}/> Ne pas actualiser l’index à chaque recherche</label></div><p className="muted">À activer seulement si les images n’ont pas changé.</p></div>}
         <form className="search" onSubmit={e => { e.preventDefault(); void run(); }}>
-          <label className="eyebrow" htmlFor="query">QUE RECHERCHEZ-VOUS ?</label><div className="search-row"><span className="search-icon" aria-hidden="true">⌕</span><input id="query" ref={searchInput} value={query} onChange={e => setQuery(e.target.value)} placeholder="Ex. bicycle, red car, forest" disabled={locked}/><button type="button" className="secondary" disabled={locked} onClick={pickReference}>+ Image</button><button className="primary" type="submit" disabled={locked || !prefs.folder || (!query.trim() && !reference)}>Rechercher</button></div>
+          <label className="eyebrow" htmlFor="query">QUE RECHERCHEZ-VOUS ?</label><div className="search-row"><span className="search-icon" aria-hidden="true">⌕</span><input id="query" ref={searchInput} value={query} onChange={e => setQuery(e.target.value)} placeholder={prefs.translateFrench ? "Ex. un vélo rouge dans une forêt" : "Ex. a red bicycle in a forest"} disabled={locked}/><button type="button" className="secondary" disabled={locked} onClick={pickReference}>+ Image</button><button className="primary" type="submit" disabled={locked || !prefs.folder || (!query.trim() && !reference)}>Rechercher</button></div>
           {reference && <div className="reference"><span title={reference}>Image de référence : {filename(reference)}</span><button type="button" disabled={locked} className="text-button" onClick={() => setReference("")}>Retirer</button></div>}
-          <div className="options"><button type="button" className="text-button" onClick={() => setAdvanced(v => !v)}>{advanced ? "▾" : "▸"} Options de recherche</button><label>Maximum <select value={prefs.limit} disabled={locked} onChange={e => update("limit", Number(e.target.value))}>{[25,50,100,250,500,1000].map(n => <option key={n}>{n}</option>)}</select></label></div>
-          {advanced && <label className="negative">Exclure visuellement <input value={negative} onChange={e => setNegative(e.target.value)} placeholder="Ex. people, cars" disabled={locked}/></label>}
-        <p className="muted">Pour une meilleure précision, essayez une description en anglais (ex. « a bicycle » pour « vélo »).</p>
+          <div className="options"><label className="checkbox"><input type="checkbox" checked={prefs.translateFrench} disabled={locked} onChange={e => update("translateFrench", e.target.checked)}/> Traduire du français vers l’anglais (local)</label><button type="button" className="text-button" onClick={() => setAdvanced(v => !v)}>{advanced ? "▾" : "▸"} Options de recherche</button><label>Maximum <select value={prefs.limit} disabled={locked} onChange={e => update("limit", Number(e.target.value))}>{[25,50,100,250,500,1000].map(n => <option key={n}>{n}</option>)}</select></label></div>
+          {advanced && <label className="negative">Exclure visuellement <input value={negative} onChange={e => setNegative(e.target.value)} placeholder={prefs.translateFrench ? "Ex. personnes, voitures" : "Ex. people, cars"} disabled={locked}/></label>}
+        <p className="muted">{prefs.translateFrench ? "Saisissez vos recherches en français. Aucune requête n’est envoyée sur Internet. Désactivez la traduction pour rechercher directement en anglais." : "Recherche directe : la requête est envoyée au modèle visuel sans traduction."}</p>
         </form>
       </section>
-      <div className="status" role="status"><div className="status-left">{busy && <span className="spinner"/>}<span>{exporting ? "Export en cours…" : status}</span></div>{busy && <button onClick={() => { void invoke("cancel_engine").catch(e => setError(errorText(e))); setStatus("Annulation en cours…"); }}>Annuler</button>}</div>
+      <div className="status" role="status"><div className="status-left">{busy && <span className="spinner"/>}<span>{exporting ? "Export en cours…" : status}</span></div>{busy && <button onClick={() => { if (translating.current) translating.current.abort(); else void invoke("cancel_engine").catch(e => setError(errorText(e))); setStatus("Annulation en cours…"); }}>Annuler</button>}</div>
       {operation && <section className="index-panel" aria-label="Suivi de l’opération">
-        <div className="index-heading"><strong>{operation === "done" ? "Opération terminée" : operation === "cancelled" ? "Opération annulée" : operation === "failed" ? "Opération interrompue" : ({preparing:"Préparation du moteur et du modèle","starting-engine":"Démarrage du moteur","opening-folder":"Ouverture du dossier","opening-database":"Ouverture de la base d’index","loading-model-files":"Vérification et préparation des modèles","reading-index":"Lecture de l’index existant","loading-visual-model":"Chargement du modèle visuel",indexing:"Parcours et indexation des images",finalizing:"Enregistrement final de l’index","index-finished":"Indexation terminée",searching:"Recherche des correspondances"} as Record<string,string>)[stage] || "Démarrage…"}</strong><span>{formatElapsed(elapsed)} écoulé</span></div>
+        <div className="index-heading"><strong>{operation === "done" ? "Opération terminée" : operation === "cancelled" ? "Opération annulée" : operation === "failed" ? "Opération interrompue" : ({translating:"Traduction locale français → anglais",preparing:"Préparation du moteur et du modèle","starting-engine":"Démarrage du moteur","opening-folder":"Ouverture du dossier","opening-database":"Ouverture de la base d’index","loading-model-files":"Vérification et préparation des modèles","reading-index":"Lecture de l’index existant","loading-visual-model":"Chargement du modèle visuel",indexing:"Parcours et indexation des images",finalizing:"Enregistrement final de l’index","index-finished":"Indexation terminée",searching:"Recherche des correspondances"} as Record<string,string>)[stage] || "Démarrage…"}</strong><span>{formatElapsed(elapsed)} écoulé</span></div>
         {progress && <><div className="index-count"><span>{progress.scanned.toLocaleString("fr-FR")}{progress.total !== undefined ? " / " + progress.total.toLocaleString("fr-FR") : ""} images parcourues</span>{progress.total !== undefined && progress.total > 0 && <strong>{Math.min(100, Math.floor(progress.scanned / progress.total * 100))} % du parcours</strong>}</div>
           {progress.total !== undefined && progress.total > 0 ? <progress max={progress.total} value={Math.min(progress.scanned, progress.total)} aria-label="Progression du parcours des images"/> : busy && <progress aria-label="Parcours en cours"/>}
           <div className="index-metrics"><span>Déjà à jour : {progress.unchanged?.toLocaleString("fr-FR") ?? "—"}</span><span>Ajoutées / actualisées : {progress.updated?.toLocaleString("fr-FR") ?? "—"}</span><span>Ignorées : {progress.skipped?.toLocaleString("fr-FR") ?? "—"}</span></div>
@@ -228,6 +247,7 @@ function App() {
         {busy && lastSignal > 0 && Date.now() - lastSignal > 30000 && <p className="notice">Aucun signal du moteur depuis {formatElapsed(Math.floor((Date.now() - lastSignal) / 1000))}. Le moteur peut attendre un fichier, un accès réseau ou une base verrouillée. Vous pouvez annuler.</p>}
         {log && <details className="logs" open={busy ? true : undefined}><summary>Journal du moteur</summary><pre>{log}</pre></details>}
       </section>}
+      {translationInfo && <div className="notice" role="status">{translationInfo.warning ? translationInfo.warning : <>Requête utilisée : <strong>{translationInfo.query || "Image seule"}</strong>{translationInfo.negative && <> · Exclusion : <strong>{translationInfo.negative}</strong></>}</>}</div>}
       {error && <div className="error" role="alert"><div>{error}</div><button className="quiet" onClick={() => setError("")}>Fermer</button></div>}
       <section className="results">
         {searched && <div className="relevance-panel">

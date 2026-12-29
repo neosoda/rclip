@@ -4,7 +4,7 @@ Interface Windows 10/11 x64 pour la recherche sémantique locale avec rclip. Lic
 
 ## Utilisation
 
-Le fichier **NeoClip_0.2.2_x64-setup.exe** généré par le build est un installateur NSIS unique pour l'utilisateur courant. Il contient NeoClip, le moteur rclip 5.1.6 compilé depuis le fork, les modèles OpenCLIP ONNX texte/image, le tokenizer et leurs notices, ainsi que l'installateur hors ligne WebView2. Aucun Scoop, Node.js, Rust, Python ou téléchargement de modèle requis chez l'utilisateur final. L'installation peut fonctionner sans Internet ; un accès au NAS ou au stockage cloud choisi reste nécessaire pour consulter ces fichiers. Aucun GPU spécifique requis.
+Le fichier **NeoClip_0.2.3_x64-setup.exe** généré par le build est un installateur NSIS unique pour l'utilisateur courant. Il contient NeoClip, le moteur rclip 5.1.6 compilé depuis le fork, les modèles OpenCLIP ONNX texte/image, le tokenizer et leurs notices, ainsi que l'installateur hors ligne WebView2. Aucun Scoop, Node.js, Rust, Python ou téléchargement de modèle requis chez l'utilisateur final. L'installation peut fonctionner sans Internet ; un accès au NAS ou au stockage cloud choisi reste nécessaire pour consulter ces fichiers. Aucun GPU spécifique requis.
 
 Après installation, lancer NeoClip depuis le menu Démarrer, sélectionner le dossier et indexer ou rechercher. Le premier usage prépare une copie locale du modèle dans le profil utilisateur ; l'index et le cache restent dans ce dossier inscriptible, indépendamment du dossier d'installation. Les index d'une installation rclip autonome ne sont pas importés automatiquement.
 
@@ -37,6 +37,14 @@ Développement : `npm run tauri dev` prépare également le payload. Pour tester
 rclip renvoie les N meilleurs candidats même lorsqu'aucun ne correspond réellement. NeoClip filtre maintenant ces candidats localement : seuil indicatif initial de 0,25 pour une requête texte simple, 0,50 pour une image seule, désactivé pour les requêtes combinées dont les scores ne sont pas normalisés. Le curseur modifie immédiatement les résultats sans relancer le moteur. Les résultats peuvent être vides. Les scores ne sont pas des probabilités ; ces valeurs ne sont pas calibrées sur toutes les photothèques et ne garantissent pas la présence d'un objet. Privilégier les requêtes anglaises (ex. "a bicycle") avec le modèle actuel. Le moteur et les index restent inchangés.
 
 Tests du filtre : `npm run test:relevance` (Node.js 22 récent).
+
+## Traduction locale français → anglais
+
+Activée par défaut pour les recherches en français, elle traduit le texte et les exclusions avant de les transmettre à OpenCLIP. Les images de référence, chemins et multiplicateurs rclip sont préservés. Désactiver la case pour saisir directement une requête anglaise. La requête traduite est affichée ; si la traduction échoue, l'application prévient et recherche avec le texte original. L'annulation interrompt aussi le worker de traduction.
+
+Le modèle OPUS-MT de Helsinki-NLP, converti en ONNX par Xenova (révision 6b166a182780e118c997879d0ad5be4b53671644), utilise les poids quantifiés q8 et Transformers.js 3.8.1 dans un worker WebAssembly CPU. Les fichiers sont téléchargés et vérifiés au build (SHA-256 des deux poids), puis embarqués comme ressources locales de l'interface ; aucune API ni CDN à l'exécution. Le modèle et le runtime ajoutent environ 135 Mo avant compression. L'index existant est conservé. Le premier appel charge le modèle en mémoire, puis le worker le réutilise. Les fichiers générés public/translator/models et runtime ne sont pas commités.
+
+Tests de préparation des requêtes : `npm run test:translation`. Recette Windows hors ligne : tester « un vélo rouge », une exclusion « personnes », une image seule, une recherche anglaise sans traduction, un échec et une annulation. Vérifier la traduction réelle et les ressources WASM dans WebView2 installé.
 
 ## Progression de l'indexation
 
